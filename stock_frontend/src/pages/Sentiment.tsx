@@ -1,23 +1,23 @@
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Navigate } from 'react-router-dom';
 import { stockAPI } from '../services/api';
 import { createChart, ColorType, CrosshairMode } from 'lightweight-charts';
 import LoadingSpinner from '../components/LoadingSpinner';
 
-export function SentimentDashboard() {
+export default function SentimentDashboard({ compact = false }: { compact?: boolean }) {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   
   const { data: sentimentData, isLoading, error } = useQuery({
-    queryKey: ['marketSentiment'],
-    queryFn: () => stockAPI.getMarketSentiment(30),
+    queryKey: ['marketSentiment', compact],
+    queryFn: () => stockAPI.getMarketSentiment(30, compact),
+    staleTime: compact ? 300000 : 30000,
     refetchInterval: 5 * 60 * 1000,
   });
 
   useEffect(() => {
     if (!chartContainerRef.current || !sentimentData?.history || sentimentData.history.length === 0) return;
 
-    const isDark = document.documentElement.classList.contains('dark');
+    const isDark = document.documentElement.classList.contains('dark') || window.matchMedia('(prefers-color-scheme: dark)').matches;
     const chart = createChart(chartContainerRef.current, {
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
@@ -36,19 +36,27 @@ export function SentimentDashboard() {
         borderColor: isDark ? 'rgba(156, 163, 175, 0.2)' : 'rgba(107, 114, 128, 0.2)',
         timeVisible: false,
         barSpacing: 22,
-        minBarSpacing: 18,
+        minBarSpacing: compact ? 2 : 18,
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(156, 163, 175, 0.2)' : 'rgba(107, 114, 128, 0.2)',
-        autoScale: false,
+        autoScale: true,
         scaleMargins: {
-          top: 0.1,
-          bottom: 0.1,
+          top: compact ? 0.16 : 0.1,
+          // 给低分点下方的数字与左下角图表标志分别留出空间。
+          bottom: compact ? 0.28 : 0.1,
         },
       },
     });
 
     const series = chart.addAreaSeries({
+      ...(compact && {
+        priceFormat: {
+          type: 'custom' as const,
+          minMove: 0.01,
+          formatter: (score: number) => score < 0 || score > 100 ? '' : score.toFixed(2),
+        },
+      }),
       lineColor: '#2563eb',
       topColor: 'rgba(37, 99, 235, 0.24)',
       bottomColor: 'rgba(37, 99, 235, 0.015)',
@@ -78,7 +86,8 @@ export function SentimentDashboard() {
       });
     });
 
-    const formattedData = sentimentData.history.map(item => {
+    const history = sentimentData.history.filter(item => !compact || !item.placeholder);
+    const formattedData = history.map(item => {
       const year = item.date.substring(0, 4);
       const month = item.date.substring(4, 6);
       const day = item.date.substring(6, 8);
@@ -91,28 +100,21 @@ export function SentimentDashboard() {
 
     series.setData(formattedData);
     
-    const markers = sentimentData.history.map((item, index) => {
-      const year = item.date.substring(0, 4);
-      const month = item.date.substring(4, 6);
-      const day = item.date.substring(6, 8);
-
-      return {
-        time: `${year}-${month}-${day}`,
-        position: index % 2 === 0 ? 'aboveBar' : 'belowBar',
-        color: item.color,
-        shape: 'circle',
-        text: String(Math.round(item.smooth_score)),
-        size: 1,
-      };
-    });
-    
-    series.setMarkers(markers as any);
+    series.setMarkers(history.map((item, index) => ({
+      time: formattedData[index].time,
+      position: index % 2 === 0 ? 'aboveBar' : 'belowBar',
+      color: item.color,
+      shape: 'circle',
+      text: String(Math.round(item.smooth_score)),
+      size: compact ? 0.65 : 1,
+    })));
 
     chart.timeScale().fitContent();
 
     const container = chartContainerRef.current;
     const resizeObserver = new ResizeObserver(() => {
       chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+      if (compact) chart.timeScale().fitContent();
     });
     resizeObserver.observe(container);
 
@@ -120,7 +122,7 @@ export function SentimentDashboard() {
       resizeObserver.disconnect();
       chart.remove();
     };
-  }, [sentimentData]);
+  }, [sentimentData, compact]);
 
   if (isLoading) {
     return (
@@ -144,11 +146,12 @@ export function SentimentDashboard() {
     );
   }
 
-  const { summary } = sentimentData || {};
+  const summary = sentimentData?.summary;
+  const days = compact ? sentimentData?.history.filter(point => !point.placeholder).length : 30;
 
   return (
     <div className="min-w-0 space-y-4 sm:space-y-6">
-      <div className="flex flex-wrap gap-3 items-center justify-between">
+      {!compact && <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold text-gray-900 dark:text-white">市场情绪</h1>
           {summary && (
@@ -160,9 +163,9 @@ export function SentimentDashboard() {
             </span>
           )}
         </div>
-      </div>
+      </div>}
 
-      {summary && (
+      {!compact && summary && (
         <div className="grid grid-cols-2 divide-x divide-gray-200 rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800 sm:p-5">
           <div className="flex flex-col items-center justify-center py-2 text-center">
             <div className="mb-1 text-xs text-gray-500 dark:text-gray-400">今日涨停</div>
@@ -178,10 +181,10 @@ export function SentimentDashboard() {
       <div className="min-w-0 rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800 sm:p-5">
         <div className="mb-3">
           <h2 className="text-base font-semibold text-gray-900 dark:text-white">历史情绪趋势</h2>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">近30个交易日 · 平滑分数 0–100</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{compact ? `近 30 个交易日中有 ${days} 天数据` : '近 30 个交易日'} · 平滑分数 0–100</p>
         </div>
         <div className="overflow-x-auto">
-          <div className="relative h-[250px] min-w-[900px] w-full sm:h-[320px]">
+          <div className={`relative h-[250px] w-full sm:h-[320px] ${compact ? '' : 'min-w-[900px]'}`}>
             <div ref={chartContainerRef} className="absolute inset-0" />
           </div>
         </div>
@@ -197,6 +200,3 @@ export function SentimentDashboard() {
   );
 }
 
-export default function Sentiment() {
-  return <Navigate to="/" replace />;
-}

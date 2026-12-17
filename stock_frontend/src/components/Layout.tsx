@@ -1,5 +1,9 @@
-import { Link, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { isReviewPage, reviewTabs } from '../reviewTabs';
 import type { ReactNode } from 'react';
+import MobileNavigation from './MobileNavigation';
+import { useMobile } from '../utils/useMobile';
+import { getStrategyTab, strategyHome } from '../strategyTabs';
 
 interface LayoutProps {
   children: ReactNode;
@@ -7,22 +11,20 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const location = useLocation();
+  const mobile = useMobile();
 
   const navItems = [
     { path: '/', label: '市场概览' },
     { path: '/sectors', label: '板块强度' },
-    { path: '/auction', label: '涨停列表' },
     { path: '/watchlist', label: '自选列表' },
-    { path: '/strategy', label: '策略中心' },
+    { path: strategyHome, label: '策略中心' },
     { path: '/tasks', label: 'AI中心' },
-    { path: '/premarket-plan', label: '盘前计划' },
-    { path: '/trading-logs', label: '交易记录' },
-    { path: '/postmarket-summary', label: '盘后总结' },
+    ...reviewTabs,
   ];
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* 手机端始终展示全部入口；宽屏恢复单行导航。 */}
+    <div className="app-shell min-h-screen bg-gray-50 dark:bg-gray-900">
+      {mobile ? <MobileNavigation /> : (
       <nav aria-label="主导航" className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col lg:flex-row lg:items-center lg:gap-6">
@@ -31,8 +33,8 @@ export default function Layout({ children }: LayoutProps) {
             </Link>
             <div className="grid grid-cols-3 gap-1 pb-3 sm:grid-cols-5 lg:flex lg:flex-1 lg:justify-between lg:gap-2 lg:pb-0">
               {navItems.map((item) => {
-                const active = item.path === '/strategy'
-                  ? location.pathname.startsWith('/strategy')
+                const active = item.path === strategyHome
+                  ? Boolean(getStrategyTab(location.pathname))
                   : item.path === '/tasks'
                     ? location.pathname === '/tasks' || location.pathname === '/settings'
                   : location.pathname === item.path;
@@ -54,9 +56,17 @@ export default function Layout({ children }: LayoutProps) {
           </div>
         </div>
       </nav>
+      )}
 
       {/* 主内容 */}
       <main className="min-w-0 max-w-7xl mx-auto px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
+        {mobile && isReviewPage(location.pathname) && (
+          <nav className="review-nav m-card m-segments mb-4" aria-label="复盘功能">
+            {reviewTabs.map(({ path, label }) => (
+              <NavLink key={path} to={path} end>{label}</NavLink>
+            ))}
+          </nav>
+        )}
         {children}
       </main>
     </div>

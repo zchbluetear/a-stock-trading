@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { stockAPI } from '../services/api';
+import StrategyRefreshButton from '../components/StrategyRefreshButton';
 import type { StrategyStockConfigItem } from '../services/api';
 
 export default function StrategyToggle() {
@@ -24,7 +25,6 @@ export default function StrategyToggle() {
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const data = await stockAPI.getStrategyStockConfigs();
@@ -139,7 +139,7 @@ export default function StrategyToggle() {
         <p className="font-semibold text-red-700 dark:text-red-400 mb-1">加载失败</p>
         <p className="text-sm text-red-600 dark:text-red-300">{error}</p>
         <button
-          onClick={load}
+          onClick={() => { setLoading(true); void load(); }}
           className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700"
         >
           重试
@@ -149,10 +149,11 @@ export default function StrategyToggle() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 strategy-switch-page">
       {/* 顶部工具栏 */}
       <div className="flex flex-nowrap items-center gap-2 sm:gap-3">
-        <div className="relative min-w-0 flex-1 sm:w-48 sm:flex-none">
+        <span className="switch-count lg:hidden" role="status">共 {filtered.length} 只</span>
+        <div className="switch-search relative min-w-0 flex-1 sm:w-48 sm:flex-none">
           <svg className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z" />
           </svg>
@@ -160,19 +161,12 @@ export default function StrategyToggle() {
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="搜索代码 / 名称"
+          aria-label="搜索代码或名称"
+          placeholder="代码 / 名称"
             className="w-full pl-9 pr-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
           />
         </div>
-        <button
-          onClick={load}
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gray-100 px-2 py-2 text-sm text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:px-3"
-        >
-          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          刷新
-        </button>
+        <StrategyRefreshButton onRefresh={load} compact disabled={saving || savingEdit} />
         <button
           onClick={() => setIsAdding(!isAdding)}
           className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-blue-600 px-2 py-2 text-sm text-white hover:bg-blue-700 sm:gap-1.5 sm:px-3"
@@ -182,7 +176,7 @@ export default function StrategyToggle() {
           </svg>
           新增配置
         </button>
-        <span className="hidden whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 sm:inline">共 {configs.length} 项</span>
+        <span className="hidden whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 lg:inline">共 {configs.length} 项</span>
       </div>
 
       {/* 新增配置表单 */}
@@ -250,15 +244,14 @@ export default function StrategyToggle() {
       )}
 
       {/* 表格 */}
-      <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
-        <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
-        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
+      <div className="m-switches overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
+        <div className="overflow-x-auto" role="region" aria-label="股票策略配置">
           <table className="w-full min-w-[760px] whitespace-nowrap divide-y divide-gray-200 text-sm dark:divide-gray-700">
             <thead className="bg-gray-50 dark:bg-gray-900">
               <tr>
                 <th className="px-4 py-3 text-left text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">股票名称</th>
                 <th className="px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">策略开启</th>
-                <th className="px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">是否暂停</th>
+                <th className="px-4 py-3 text-center text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">临时暂停</th>
                 <th className="px-4 py-3 text-left text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">策略类型</th>
                 <th className="px-4 py-3 text-right text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">更新时间</th>
                 <th className="w-36 px-4 py-3 text-right text-sm font-medium text-gray-500 dark:text-gray-400">操作</th>
@@ -272,11 +265,11 @@ export default function StrategyToggle() {
             ) : filtered.map((item) => (
               <tr
                 key={item.id}
-                className="transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50"
+                className="transition-colors lg:hover:bg-gray-50 lg:dark:hover:bg-gray-700/50"
               >
                 <td className="px-4 py-4 text-sm text-gray-900 dark:text-white">
-                  {editingId === item.id ? (
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {editingId === item.id ? (
                       <input
                         type="text"
                         value={editStockName}
@@ -290,14 +283,18 @@ export default function StrategyToggle() {
                         aria-label={`修改 ${item.stock_code} 的股票名称`}
                         className="w-40 rounded border border-gray-300 bg-white px-2 py-1 font-normal text-gray-900 outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
                       />
-                      <span className="font-bold">（{item.stock_code}）</span>
-                    </div>
-                  ) : (
-                    <span className="font-bold">{item.stock_name || '-'}（{item.stock_code}）</span>
-                  )}
+                    ) : (
+                      <span className="font-bold">{item.stock_name || '未命名'}</span>
+                    )}
+                    {item.strategy_type && <span className="switch-type lg:hidden">{item.strategy_type}</span>}
+                    <span className="hidden font-bold lg:inline">（{item.stock_code}）</span>
+                  </div>
+                  <div className="mt-0.5 text-xs text-[var(--m-sub)] lg:hidden">{item.stock_code}</div>
                 </td>
                 <td className="px-4 py-4 text-center text-sm">
                   <button
+                    aria-label={item.stock_code + ' 策略开启'}
+                    aria-pressed={item.strategy_enabled === 1}
                     onClick={() => handleToggle(item.id, 'strategy_enabled', item.strategy_enabled)}
                     className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${item.strategy_enabled === 1 ? 'bg-green-500' : 'bg-gray-300 dark:bg-gray-600'
                       }`}
@@ -310,6 +307,8 @@ export default function StrategyToggle() {
                 </td>
                 <td className="px-4 py-4 text-center text-sm">
                   <button
+                    aria-label={item.stock_code + ' 临时暂停'}
+                    aria-pressed={item.paused === 1}
                     onClick={() => handleToggle(item.id, 'paused', item.paused)}
                     className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${item.paused === 1 ? 'bg-yellow-500' : 'bg-gray-300 dark:bg-gray-600'
                       }`}
@@ -326,12 +325,16 @@ export default function StrategyToggle() {
                   </span>
                 </td>
                 <td className="px-4 py-4 text-right text-sm text-gray-500 dark:text-gray-400">
-                  {item.updated_at
-                    ? new Date(item.updated_at).toLocaleString('zh-CN', {
-                      timeZone: 'UTC',
-                      hour12: false,
-                    })
-                    : '-'}
+                  {item.updated_at ? (
+                    <time dateTime={item.updated_at}>
+                      <span className="lg:hidden"><span className="sr-only">更新时间</span>{new Date(item.updated_at).toLocaleString('zh-CN', {
+                        timeZone: 'UTC', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+                      })}</span>
+                      <span className="hidden lg:inline">{new Date(item.updated_at).toLocaleString('zh-CN', {
+                        timeZone: 'UTC', hour12: false,
+                      })}</span>
+                    </time>
+                  ) : '-'}
                 </td>
                 <td className="px-4 py-4 text-right text-sm">
                   {editingId === item.id ? (
@@ -354,13 +357,18 @@ export default function StrategyToggle() {
                   ) : (
                     <button
                       onClick={() => handleStartEdit(item)}
+                      aria-label={`编辑 ${item.stock_name || item.stock_code}`}
                       className="mr-3 text-blue-600 hover:text-blue-700 dark:text-blue-400"
                     >
-                      编辑
+                      <span className="hidden lg:inline">编辑</span>
+                      <svg aria-hidden="true" className="lg:hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m15 5 4 4M4 20l4.5-1 12-12a2.83 2.83 0 0 0-4-4l-12 12L4 20Z" />
+                      </svg>
                     </button>
                   )}
                   <button
                     onClick={() => handleDelete(item.id, item.stock_code)}
+                    aria-label={`删除 ${item.stock_name || item.stock_code} 的策略配置`}
                     className="text-gray-400 hover:text-red-500 transition-colors"
                     title="删除"
                   >

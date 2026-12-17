@@ -111,6 +111,7 @@ function JournalEditor({
 }
 
 export default function JournalPage({ type, title, placeholder, hint }: JournalPageProps) {
+  const [editing, setEditing] = useState(false);
   const [date, setDate] = useState(todayStr());
   // 当前撑开查看全文的记录 id，null 表示全部收起
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -119,7 +120,8 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: journal, isLoading } = useQuery({
+  const { data: journal, isLoading, isError, refetch } = useQuery({
+    enabled: editing,
     queryKey: ['journal', type, date],
     queryFn: () => stockAPI.getJournal(type, date),
   });
@@ -171,9 +173,24 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold text-gray-900 dark:text-white">{title}</h1>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{hint}</p>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-base font-semibold text-gray-900 dark:text-white lg:text-xl">
+          <span className="lg:hidden">最近记录</span>
+          <span className="hidden lg:inline">{title}</span>
+          {history && <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">共 {historyTotal} 条</span>}
+        </h1>
+        <button
+          aria-expanded={editing}
+          aria-controls="journal-form"
+          onClick={() => {
+            if (!editing) setDate(todayStr());
+            setEditing(!editing);
+          }}
+          className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          {!editing && <span aria-hidden="true" className="text-lg">+</span>}
+          {editing ? '收起' : '新增'}
+        </button>
       </div>
 
       {msg && (
@@ -189,8 +206,9 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
         </div>
       )}
 
-      <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      <div id="journal-form" hidden={!editing} className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+        <p className="mb-3 text-sm text-gray-500 dark:text-gray-400">{hint}</p>
+        <div className="flex flex-row gap-2 items-center">
           <label className="shrink-0 text-sm text-gray-600 dark:text-gray-300" htmlFor={`journal-date-${type}`}>
             日期
           </label>
@@ -200,20 +218,22 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
             value={date}
             max={todayStr()}
             onChange={(e) => e.target.value && setDate(e.target.value)}
-            className={`${inputClass} sm:w-auto`}
+            className={`${inputClass} flex-1 sm:flex-none sm:w-auto`}
             style={{ font: 'inherit' }}
           />
           <button
             onClick={() => setDate(todayStr())}
-            className="min-h-11 rounded-lg bg-gray-100 px-4 text-sm text-gray-700 transition-colors hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:min-h-0 sm:py-2"
+            className="min-h-11 shrink-0 rounded-lg bg-gray-100 px-4 text-sm text-gray-700 transition-colors hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:min-h-0 sm:py-2"
           >
             今天
           </button>
         </div>
 
         <div className="mt-3">
-          {isLoading ? (
+          {isLoading || (!editing && !journal) ? (
             <p className="py-6 text-center text-sm text-gray-400">加载中...</p>
+          ) : isError && !journal ? (
+            <button className="min-h-11 w-full text-sm text-blue-500" onClick={() => refetch()}>读取失败，点击重试</button>
           ) : (
             <JournalEditor
               key={`${date}#${editorEpoch}`}
@@ -224,6 +244,7 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
               placeholder={placeholder}
               onSaved={(saved) => {
                 flash(true, '已保存');
+                setEditing(false);
                 // 立即写回缓存，否则切换日期再切回来会读到保存前的旧数据。
                 // PUT 响应不含 exists 字段，补上以免状态行误报"尚未保存"
                 queryClient.setQueryData(['journal', type, date], { ...saved, exists: true });
@@ -236,26 +257,25 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
       </div>
 
       <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-        <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-          最近记录
-          {history && <span className="ml-2 font-normal text-gray-500 dark:text-gray-400">共 {historyTotal} 条</span>}
-        </h2>
-
         {historyLoading ? (
           <p className="py-6 text-center text-sm text-gray-400">加载中...</p>
         ) : historyItems.length === 0 ? (
           <p className="py-6 text-center text-sm text-gray-400 dark:text-gray-500">暂无记录</p>
         ) : (
           <>
-            <ul className="mt-3 divide-y divide-gray-200 dark:divide-gray-700">
+            <ul className="divide-y divide-gray-200 dark:divide-gray-700">
               {historyItems.map((item) => (
                 <li key={item.id} className="flex items-start justify-between gap-2 py-3">
                   <button
-                    onClick={() => setDate(item.date)}
+                    onClick={() => {
+                      setDate(item.date);
+                      setEditing(true);
+                      window.scrollTo(0, 0);
+                    }}
                     className="min-w-0 flex-1 text-left"
                     title={expandedId === item.id ? undefined : item.content || undefined}
                   >
-                    <span className={`block text-sm font-medium ${item.date === date
+                    <span className={`block text-sm font-medium ${editing && item.date === date
                       ? 'text-blue-600 dark:text-blue-400'
                       : 'text-gray-900 hover:text-blue-600 dark:text-white dark:hover:text-blue-400'
                       }`}>
@@ -267,7 +287,7 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
                       {item.content || '（空）'}
                     </span>
                   </button>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="grid shrink-0 grid-cols-[auto_auto] items-center justify-items-end gap-x-1">
                     <button
                       onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
                       aria-label={expandedId === item.id ? '收起全文' : '查看全文'}
@@ -284,6 +304,15 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
                     >
                       删除
                     </button>
+                    {item.updated_at && (
+                      <time
+                        dateTime={item.updated_at.replace(' ', 'T')}
+                        title={`更新时间 ${item.updated_at}`}
+                        className="col-span-2 mr-3 whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400"
+                      >
+                        {item.updated_at.slice(5, 16).replace('-', '/')}
+                      </time>
+                    )}
                   </div>
                 </li>
               ))}

@@ -3,13 +3,15 @@
 """API路由模块"""
 
 from flask import jsonify, request
+from industry_names import full_industry_name
 import pymysql
 import pymysql.cursors
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import re
 from data_fetchers import get_realtime_data, get_timeline_data, get_minute_kline, get_daily_kline, get_money_flow, get_money_flow_history, get_money_flow_realtime_kline, get_fundamental_data, get_industry_comparison, get_news_from_stock, get_guba_posts, get_market_sentiment_stats, calculate_stock_volume_prediction
@@ -34,6 +36,7 @@ from db import (
     get_journal, upsert_journal, list_journals, delete_journal
 )
 from ai_service import AIService
+from intraday import minute_bars, session_closes
 
 # ==================== 成交量预测定时任务 ====================
 
@@ -318,7 +321,7 @@ def register_routes(app):
                 '/api/sina/comprehensive_with_indicators/<code>': '获取股票综合数据（包含技术指标：MA/EMA/MACD/RSI/KDJ/BOLL/OBV）',
                 '/api/sina/realtime/<code>': '获取实时行情数据',
                 '/api/sina/timeline/<code>': '获取分时数据（每分钟）',
-                '/api/sina/minute/<code>': '获取分钟K线数据，参数: ?scale=5&datalen=240',
+                '/api/sina/minute/<code>': '分钟K线，?scale=1&datalen=240&fields=close 返回最近交易日的240个分钟收盘价位置',
                 '/api/sina/daily/<code>': '获取日K线数据，参数: ?count=240',
                 '/api/sina/money_flow/<code>': '获取今日资金流向数据',
                 '/api/sina/money_flow/history/<code>': '获取历史资金流向数据（日线），参数: ?days=60',
@@ -351,6 +354,18 @@ def register_routes(app):
         response.headers['Content-Type'] = 'application/json; charset=utf-8'
         return response
 
+    @lru_cache(maxsize=2)
+    def valid_sentiment_stats(days, interval):
+        # 手机端只对实际返回的完整记录做平滑。按北京时间每五分钟共享一次上游请求。
+        stats = get_market_sentiment_stats(days=days, as_of=interval)
+        valid = ~stats['placeholder']
+        if 'incomplete' in stats:
+            valid &= stats['incomplete'].eq(False)
+        if not valid.any():
+            # 避免把一次全量失败缓存五分钟。
+            raise ValueError('暂无有效情绪数据')
+        return stats.loc[valid].reset_index(drop=True)
+
     @app.route('/api/market/sentiment', methods=['GET'])
     def get_market_sentiment():
         """获取市场情绪强弱量化指标"""
@@ -359,7 +374,12 @@ def register_routes(app):
             
             print(f"[API] 获取市场情绪指标，days: {days}")
             # 1. 获取基础统计数据
-            df_stats = get_market_sentiment_stats(days=days)
+            if request.args.get('valid_only') == '1':
+                now = datetime.now(timezone(timedelta(hours=8)))
+                interval = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+                df_stats = valid_sentiment_stats(days, interval)
+            else:
+                df_stats = get_market_sentiment_stats(days=days)
             
             # 2. 计算情绪指标
             df_sentiment = calculate_market_sentiment(df_stats)
@@ -372,6 +392,7 @@ def register_routes(app):
             if df_sentiment is not None and not df_sentiment.empty:
                 for _, row in df_sentiment.iterrows():
                     history_data.append({
+                        'placeholder': bool(row.get('placeholder', False)),
                         'date': str(row.get('date', '')),
                         'score': float(row.get('sentiment_score', 0)),
                         'smooth_score': float(row.get('sentiment_smooth', 0)),
@@ -504,17 +525,26 @@ def register_routes(app):
         """获取分钟K线数据"""
         try:
             code_str = str(code).strip()
-            if not code_str.isdigit() or len(code_str) != 6:
+            # 首页指数须保留交易所前缀，避免将上证指数与同代码个股混淆。
+            if code_str not in ('sh000001', 'sz399001', 'sz399006', 'sz000001') and not (code_str.isdigit() and len(code_str) == 6):
                 return jsonify({'error': '股票代码格式错误', 'message': '股票代码应为6位数字，如 000001'}), 400
             
             scale = int(request.args.get('scale', 5))
             datalen = int(request.args.get('datalen', 240))
             
-            if scale not in [5, 15, 30, 60]:
-                return jsonify({'error': '参数错误', 'message': 'scale参数应为 5, 15, 30, 60 之一'}), 400
+            if scale not in [1, 5, 15, 30, 60]:
+                return jsonify({'error': '参数错误', 'message': 'scale参数应为 1, 5, 15, 30, 60 之一'}), 400
+            closes_only = request.args.get('fields') == 'close'
+            if closes_only and (scale != 1 or datalen != 240):
+                return jsonify({'error': '分时收盘价需要 scale=1 和 datalen=240'}), 400
             
             print(f"[API] 获取分钟K线，股票代码: {code_str}, scale: {scale}, datalen: {datalen}")
-            df = get_minute_kline(code_str, scale=scale, datalen=datalen)
+            df = (minute_bars(code_str) if scale == 1 and datalen == 240
+                  else get_minute_kline(code_str, scale=scale, datalen=datalen))
+            if closes_only:
+                if df is None or df.empty:
+                    return jsonify({'error': '暂无可用的分钟行情'}), 502
+                return jsonify(code=code_str, scale=1, **session_closes(df))
             
             if df is None or len(df) == 0:
                 return jsonify({'code': code_str, 'scale': scale, 'data': [], 'count': 0})
@@ -2132,7 +2162,8 @@ def register_routes(app):
                 try:
                     import akshare as ak
                     # 使用akshare获取交易日历
-                    trade_cal = ak.tool_trade_date_hist_sina()
+                    calendar_api = getattr(ak, 'calendar_trade_date_hist_sina', None) or getattr(ak, 'tool_trade_date_hist_sina')
+                    trade_cal = calendar_api()
                     today = datetime.now().date()
                     
                     # 找到最近的交易日
@@ -2570,6 +2601,8 @@ def register_routes(app):
             # 计算综合评分并按评分降序排列
             for s in result_stocks:
                 s['score'] = calc_score(s, industry_limit_count)
+                # 评分仍按原始行业统计，返回时再补全展示名称。
+                s['industry'] = full_industry_name(s['industry'])
             result_stocks.sort(key=lambda x: (-x['score'], -(x.get('change_percent') or 0), x['code']))
 
             print(f"[API] 返回强势股数据，共 {len(result_stocks)} 只，按评分降序+涨幅降序")

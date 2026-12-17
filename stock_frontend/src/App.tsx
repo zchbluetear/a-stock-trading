@@ -1,19 +1,22 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Home from './pages/Home';
-import Watchlist from './pages/Watchlist';
-import StockDetail from './pages/StockDetail';
-import AICenter from './pages/AICenter';
-import Sentiment from './pages/Sentiment';
-import SectorResearch from './pages/SectorResearch';
-import MarketMovers from './pages/MarketMovers';
-import StrategyCenter from './pages/StrategyCenter';
-import AIDebate from './pages/AIDebate';
-import Auction from './pages/Auction';
-import TradingLogs from './pages/TradingLogs';
-import JournalPage from './pages/Journal';
 import Layout from './components/Layout';
+import { reviewHome } from './reviewTabs';
+import StrategyCenter from './pages/StrategyCenter';
+import { strategyTabs } from './strategyTabs';
 import './index.css';
+import './mobile.css';
+
+const Watchlist = lazy(() => import('./pages/Watchlist'));
+const StockDetail = lazy(() => import('./pages/StockDetail'));
+const AICenter = lazy(() => import('./pages/AICenter'));
+const SectorResearch = lazy(() => import('./pages/SectorResearch'));
+const MarketMovers = lazy(() => import('./pages/MarketMovers'));
+const AIDebate = lazy(() => import('./pages/AIDebate'));
+const TradingLogs = lazy(() => import('./pages/TradingLogs'));
+const JournalPage = lazy(() => import('./pages/Journal'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,25 +33,26 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Layout>
+          <Suspense fallback={<div role="status" className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">加载中…</div>}>
           <Routes>
             <Route path="/" element={<Home />} />
+            <Route path="/review" element={<Navigate to={reviewHome} replace />} />
+            <Route path="/more" element={<Navigate to="/sectors" replace />} />
             <Route path="/watchlist" element={<Watchlist />} />
             <Route path="/stock/:code" element={<StockDetail />} />
             <Route path="/tasks" element={<AICenter />} />
             <Route path="/settings" element={<AICenter />} />
-            <Route path="/sentiment" element={<Sentiment />} />
+            <Route path="/sentiment" element={<Navigate to="/" replace />} />
             <Route path="/sectors" element={<SectorResearch />} />
             <Route path="/market-movers" element={<MarketMovers />} />
-            <Route path="/strategy" element={<StrategyCenter />} />
-            <Route path="/strategy-config" element={<StrategyCenter />} />
-            <Route path="/strategy-toggle" element={<StrategyCenter />} />
-            <Route path="/auction" element={<Auction />} />
+            {strategyTabs.map(({ path }) => <Route key={path} path={path} element={<StrategyCenter />} />)}
             <Route path="/ai-debate" element={<AIDebate />} />
             <Route path="/trading-logs" element={<TradingLogs />} />
             <Route
               path="/premarket-plan"
               element={
                 <JournalPage
+                  key="plan"
                   type="plan"
                   title="盘前计划"
                   hint="开盘前写下今天的操作计划。"
@@ -60,6 +64,7 @@ function App() {
               path="/postmarket-summary"
               element={
                 <JournalPage
+                  key="review"
                   type="review"
                   title="盘后总结"
                   hint="收盘后结合计划和实际交易复盘与反思。"
@@ -68,6 +73,7 @@ function App() {
               }
             />
           </Routes>
+          </Suspense>
         </Layout>
       </BrowserRouter>
     </QueryClientProvider>

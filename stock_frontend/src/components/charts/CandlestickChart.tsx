@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType } from 'lightweight-charts';
-import type { IChartApi, ISeriesApi } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import { useQuery } from '@tanstack/react-query';
 import { stockAPI } from '../../services/api';
+import { marketRefresh } from '../../utils/marketRefresh';
 
 interface CandlestickChartProps {
   code: string;
@@ -49,59 +50,13 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
     enabled: !!code && klineType === 'daily',
   });
 
-  // 获取1分钟K线数据（分时）- 使用timeline API
-  const { data: minute1KlineData } = useQuery({
+  const minute1 = useQuery({
     queryKey: ['minute1-kline', code],
-    queryFn: async () => {
-      const apiUrl = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:5001`;
-      const response = await fetch(`${apiUrl}/api/sina/timeline/${code}`);
-      if (!response.ok) {
-        throw new Error('Failed to fetch timeline data');
-      }
-      const result = await response.json();
-      
-      // timeline API返回格式: { code, data: [...], count }
-      // timeline数据有price字段，需要转换为K线格式（open/high/low/close）
-      let timelineData: any[] = [];
-      if (Array.isArray(result)) {
-        timelineData = result;
-      } else if (result && typeof result === 'object') {
-        if (Array.isArray(result.data)) {
-          timelineData = result.data;
-        } else if (result.error) {
-          throw new Error(result.message || result.error);
-        } else {
-          return [];
-        }
-      } else {
-        return [];
-      }
-
-      // 将timeline数据转换为K线格式
-      // timeline数据格式: { datetime, price, volume, amount }
-      // 转换为: { datetime, open, high, low, close, volume }
-      return timelineData.map((item: any) => {
-        const price = parseFloat(item.price || item.close || 0);
-        // 处理时间：如果是字符串，需要转换为时间戳
-        let datetime = item.datetime || item.date || item.time;
-        // 如果datetime是字符串，转换为Date对象再转时间戳
-        if (typeof datetime === 'string') {
-          const date = new Date(datetime);
-          datetime = Math.floor(date.getTime() / 1000);
-        }
-        return {
-          datetime: datetime,
-          open: price,
-          high: price,
-          low: price,
-          close: price,
-          volume: parseFloat(item.volume || 0),
-          amount: parseFloat(item.amount || 0),
-        };
-      });
-    },
+    queryFn: ({ signal }) => stockAPI.getMinuteBars(code, signal),
     enabled: !!code && klineType === 'minute1',
-    refetchInterval: klineType === 'minute1' ? 10000 : false, // 1分钟K线每10秒刷新一次
+    staleTime: 60000,
+    refetchInterval: () => marketRefresh(60000),
+    refetchOnWindowFocus: true,
   });
 
   // 获取5分钟K线数据
@@ -165,7 +120,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
   // 根据选择的类型获取对应的数据
   const klineData = 
     klineType === 'daily' ? dailyKlineData :
-    klineType === 'minute1' ? minute1KlineData :
+    klineType === 'minute1' ? minute1.data :
     klineType === 'minute5' ? minute5KlineData :
     minute30KlineData;
 
@@ -193,17 +148,19 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
     let candlestickSeries: ISeriesApi<'Candlestick'> | null = null;
 
     try {
+      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
       chart = createChart(container, {
         layout: {
-          background: { type: ColorType.Solid, color: '#ffffff' },
-          textColor: '#333',
+          background: { type: ColorType.Solid, color: 'transparent' },
+          textColor: dark ? '#cbd5e1' : '#333',
         },
         grid: {
-          vertLines: { color: '#f0f0f0' },
-          horzLines: { color: '#f0f0f0' },
+          vertLines: { color: 'rgba(140,150,170,.15)' },
+          horzLines: { color: 'rgba(140,150,170,.15)' },
         },
         width: container.clientWidth,
-        height: 600,
+        height: container.clientHeight,
+        handleScroll: { vertTouchDrag: false },
         timeScale: {
           timeVisible: true,
           secondsVisible: klineType === 'minute5', // 5分钟K线显示秒数
@@ -270,7 +227,9 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
           // 分钟K线（1分钟/5分钟/30分钟）：使用时间戳格式（秒级）
           if (typeof timeValue === 'string') {
             // 字符串转换为时间戳
-            const date = new Date(timeValue);
+            // 新浪给出北京时间，图表以 UTC 刻度展示，避免浏览器本地时区平移。
+            const date = new Date(/^\d{4}-\d{2}-\d{2} /.test(timeValue)
+              ? timeValue.replace(' ', 'T') + 'Z' : timeValue);
             if (isNaN(date.getTime())) {
               return null;
             }
@@ -309,7 +268,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
         }
         
         return {
-          time: timeValue as string | number, // 日K线是string，分钟K线是number
+          time: timeValue as string | UTCTimestamp,
           open: open,
           high: high,
           low: low,
@@ -399,19 +358,6 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
             console.log(`成功添加${title}均线，共${maData.length}条数据`);
           } catch (error) {
             console.error(`添加${title}均线失败:`, error, maData.slice(0, 3));
-            // 如果addLineSeries失败，尝试使用addSeries
-            try {
-              const maSeries = chart.addSeries('Line', {
-                color: color,
-                lineWidth: 2,
-                title: title,
-              }) as ISeriesApi<'Line'>;
-              maSeries.setData(maData);
-              maSeriesRef.current.set(key, maSeries);
-              console.log(`使用addSeries成功添加${title}均线`);
-            } catch (e2) {
-              console.error(`使用addSeries也失败:`, e2);
-            }
           }
         }
       });
@@ -438,7 +384,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
           if (candlestickSeries && param.seriesData.has(candlestickSeries)) {
             const data = param.seriesData.get(candlestickSeries);
             if (data && 'close' in data) {
-              legendItems.push(`<span style="color: #333; font-weight: bold;">价格: ${(data as any).close.toFixed(2)}</span>`);
+              legendItems.push(`<strong>价格: ${(data as any).close.toFixed(2)}</strong>`);
             }
           }
 
@@ -463,10 +409,10 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
           // 没有crosshair时，显示最新值
           if (formattedData.length > 0) {
             const latest = formattedData[formattedData.length - 1];
-            legendItems.push(`<span style="color: #333; font-weight: bold;">价格: ${latest.close.toFixed(2)}</span>`);
+            legendItems.push(`<strong>价格: ${latest.close.toFixed(2)}</strong>`);
             
             // 显示均线最新值
-            if (indicatorsData && Array.isArray(indicatorsData) && indicatorsData.length > 0) {
+            if (klineType === 'daily' && Array.isArray(indicatorsData) && indicatorsData.length > 0) {
               const latestIndicator = indicatorsData[indicatorsData.length - 1];
               const maConfigs = [
                 { key: 'MA5', color: '#FF6B6B' },
@@ -495,16 +441,14 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
       chart.subscribeCrosshairMove(updateLegend);
 
       // 初始化图例显示最新值
-      setTimeout(() => {
-        updateLegend(null);
-      }, 100);
+      updateLegend(null);
     }
 
     // 添加买入卖出价格线
-    if (buyZones && chart) {
+    if (buyZones && candlestickSeries) {
       buyZones.forEach((zone) => {
         try {
-          chart.createPriceLine({
+          candlestickSeries.createPriceLine({
             price: zone.price,
             color: '#10b981',
             lineWidth: 2,
@@ -518,10 +462,10 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
       });
     }
 
-    if (sellZones && chart) {
+    if (sellZones && candlestickSeries) {
       sellZones.forEach((zone) => {
         try {
-          chart.createPriceLine({
+          candlestickSeries.createPriceLine({
             price: zone.price,
             color: '#ef4444',
             lineWidth: 2,
@@ -543,14 +487,16 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
       if (chartContainerRef.current && chartRef.current) {
         chartRef.current.applyOptions({
           width: chartContainerRef.current.clientWidth,
+          height: chartContainerRef.current.clientHeight,
         });
       }
     };
 
-    window.addEventListener('resize', handleResize);
+    const observer = new ResizeObserver(handleResize);
+    observer.observe(container);
 
     return () => {
-      window.removeEventListener('resize', handleResize);
+      observer.disconnect();
       // 清理所有均线系列
       maSeriesRef.current.forEach((series) => {
         try {
@@ -565,6 +511,14 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
       }
     };
   }, [klineData, klineType, indicatorsData, buyZones, sellZones]);
+
+  if (klineType === 'minute1' && minute1.isError && !minute1.data) {
+    return <div className="py-12 text-center text-gray-500 dark:text-gray-400">
+      <p>暂时无法获取 1 分钟行情</p>
+      <button className="m-link mr-6" onClick={() => minute1.refetch()}>重试</button>
+      <button className="m-link" onClick={() => setKlineType('daily')}>返回日K</button>
+    </div>;
+  }
 
   // 检查数据格式
   if (!klineData) {
@@ -615,7 +569,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
   }
 
   return (
-    <div className="relative w-full min-w-0">
+    <div className="market-chart relative w-full min-w-0">
       {/* K线类型切换按钮 */}
       <div className="relative mb-3 flex flex-wrap gap-2 sm:absolute sm:top-3 sm:right-3 sm:z-20 sm:mb-0">
         <button
@@ -663,7 +617,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
       {/* 图例 - 放在左上角 */}
       <div
         ref={legendRef}
-        className="relative mb-3 break-words sm:absolute sm:top-14 sm:left-3 sm:right-3 sm:z-10 sm:mb-0 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm px-3 py-2 rounded-lg shadow-md text-sm font-mono"
+        className="relative mb-3 break-words sm:absolute sm:top-14 sm:left-3 sm:right-3 sm:z-10 sm:mb-0 text-gray-900 dark:text-gray-100 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm px-3 py-2 rounded-lg shadow-md text-sm font-mono"
         style={{
           pointerEvents: 'none',
         }}
@@ -671,7 +625,7 @@ export default function CandlestickChart({ code, buyZones, sellZones, indicators
         {/* 初始内容会在useEffect中更新 */}
       </div>
       {/* 图表容器 */}
-      <div ref={chartContainerRef} className="w-full h-[600px]" />
+      <div ref={chartContainerRef} className="market-chart-canvas w-full h-[600px]" />
     </div>
   );
 }

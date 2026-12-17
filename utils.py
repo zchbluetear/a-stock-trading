@@ -56,8 +56,8 @@ def get_stock_code_format(code):
         return code_str
     
     # 处理指数代码
-    if code_str == '1A0001' or code_str == '000001':
-        # 上证指数使用 sh000001
+    if code_str == '1A0001':
+        # 上证指数使用 sh000001 或 1A0001，六位股票代码 000001 是平安银行。
         return 'sh000001'
     elif code_str.startswith('1A'):
         # 其他指数代码，去掉1A前缀
@@ -75,7 +75,9 @@ def get_secid(code):
     code_str = str(code).strip()
     
     # 处理指数代码
-    if code_str == '1A0001' or code_str == '000001':
+    if code_str.startswith(('sh', 'sz')):
+        return ('1.' if code_str.startswith('sh') else '0.') + code_str[2:]
+    if code_str == '1A0001':
         # 上证指数
         return '1.000001'
     elif code_str.startswith('1A'):

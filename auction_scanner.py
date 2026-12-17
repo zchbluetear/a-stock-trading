@@ -5,32 +5,29 @@ import pandas as pd
 import akshare as ak
 
 
+from industry_names import full_industry_name
+
+
 def get_auction_sector_data():
     """获取概念板块实时热度，包含5分钟涨幅"""
     try:
         # 获取最新涨停板数据
-        from datetime import datetime
-        import time
-        date_str = datetime.now().strftime('%Y%m%d')
-        df = ak.stock_zt_pool_em(date_str)
-        
-        # 如果今天没数据（可能是非交易日），尝试前一天
-        if df is None or len(df) == 0:
-            date_str = pd.Timestamp.now().round('D').add(pd.Timedelta(days=-1)).strftime('%Y%m%d')
-            df = ak.stock_zt_pool_em(date_str)
-            if df is None or len(df) == 0:
-                date_str = pd.Timestamp.now().round('D').add(pd.Timedelta(days=-2)).strftime('%Y%m%d')
-                df = ak.stock_zt_pool_em(date_str)
-                if df is None or len(df) == 0:
-                    date_str = pd.Timestamp.now().round('D').add(pd.Timedelta(days=-3)).strftime('%Y%m%d')
-                    df = ak.stock_zt_pool_em(date_str)
-        
-        if df is None or len(df) == 0:
+        from datetime import date, timedelta
+        today = date.today()
+        for offset in range(4):
+            trade_date = today - timedelta(days=offset)
+            df = ak.stock_zt_pool_em(trade_date.strftime('%Y%m%d'))
+            if df is not None and not df.empty:
+                break
+        else:
             return []
             
         # 挑选核心监控列
         cols = ['代码', '名称', '涨跌幅', '最新价', '连板数', '封板资金', '首次封板时间', '所属行业']
         df = df[cols].copy()
+        df['所属行业'] = df['所属行业'].map(full_industry_name)
+        if offset:
+            df['fallback_date'] = trade_date.isoformat()
         
         # 强制转换数值类型，防止排序出错
         df['涨跌幅'] = pd.to_numeric(df['涨跌幅'], errors='coerce')

@@ -4,6 +4,10 @@ import { stockAPI } from '../services/api';
 import { Link, useNavigate } from 'react-router-dom';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { continuousBadgeClass } from '../utils/continuousBadge';
+import MobileResults from '../components/MobileResults';
+import WatchlistStar from '../components/WatchlistStar';
+import BottomSheet from '../components/BottomSheet';
+import { useMobile } from '../utils/useMobile';
 
 interface LimitUpStock {
   code: string;
@@ -13,6 +17,7 @@ interface LimitUpStock {
   continuous_days: number;
   first_time: string | number | null;
   industry: string;
+  fallback_date?: string;
 }
 
 const formatFirstTime = (value: string | number | null) => {
@@ -30,14 +35,18 @@ const formatFirstTime = (value: string | number | null) => {
 };
 
 export default function Auction() {
+  const mobile = useMobile();
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
   const [showMultiModal, setShowMultiModal] = useState(false);
   const [selectedAgentIds, setSelectedAgentIds] = useState<number[]>([]);
   const [multiMode, setMultiMode] = useState<'fast' | 'balanced' | 'deep'>('fast');
   const [multiError, setMultiError] = useState<string | null>(null);
-  const [addingMap, setAddingMap] = useState<Record<string, boolean>>({});
-  const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [removal, setRemoval] = useState<LimitUpStock | null>(null);
   const navigate = useNavigate();
+  const { items, fetchWatchlist } = useWatchlistStore();
+  const savedCodes = new Set(items.map(item => item.code));
+  useEffect(() => { void fetchWatchlist(); }, [fetchWatchlist]);
 
   const { data: stocks, isLoading } = useQuery<LimitUpStock[]>({
     queryKey: ['auction-sectors'],
@@ -64,19 +73,29 @@ export default function Auction() {
     );
   };
 
-  const handleAddWatchlist = async (code: string, name: string) => {
-    if (addingMap[code]) return;
-    setAddingMap((prev) => ({ ...prev, [code]: true }));
+  const updateWatchlist = async (code: string, name: string, remove = false) => {
+    if (pending[code] || savedCodes.has(code) !== remove) return;
+    setPending(prev => ({ ...prev, [code]: true }));
     try {
-      await stockAPI.addWatchlist(code, name);
-      setAddedMap((prev) => ({ ...prev, [code]: true }));
-      useWatchlistStore.getState().fetchWatchlist();
+      if (remove) {
+        if (!await stockAPI.removeWatchlist(code)) throw new Error('移出自选失败');
+      } else {
+        await stockAPI.addWatchlist(code, name);
+      }
+      await fetchWatchlist();
+      if (useWatchlistStore.getState().error) alert('自选已更新，列表刷新失败，请稍后重试');
     } catch (e) {
-      console.error('加入自选失败:', e);
-      alert('加入自选失败');
+      console.error('更新自选失败', e);
+      alert(remove ? '移出自选失败，请重试' : '加入自选失败，请重试');
     } finally {
-      setAddingMap((prev) => ({ ...prev, [code]: false }));
+      setPending(prev => ({ ...prev, [code]: false }));
     }
+  };
+
+  const renderStar = (stock: LimitUpStock) => {
+    const saved = savedCodes.has(stock.code);
+    return <WatchlistStar name={stock.name} saved={saved} busy={!!pending[stock.code]}
+      onClick={() => saved ? setRemoval(stock) : updateWatchlist(stock.code, stock.name)} />;
   };
 
   const handleOpenMulti = () => {
@@ -123,6 +142,11 @@ export default function Auction() {
 
   return (
     <div className="space-y-6">
+      {stocks?.[0]?.fallback_date && (
+        <p className="text-sm text-gray-500 dark:text-gray-400" role="status">
+          今日暂无数据，以下为 {stocks[0].fallback_date} 涨停列表
+        </p>
+      )}
       {selectedCodes.length >= 2 && (
         <div className="flex justify-end">
             <button
@@ -138,6 +162,12 @@ export default function Auction() {
         <div className="flex justify-center items-center h-64">
           <div className="text-gray-500 dark:text-gray-400">数据连接中或暂无数据...</div>
         </div>
+      ) : mobile && stocks?.length ? (
+        <MobileResults rows={stocks} metricName="封板" metric={s => formatFirstTime(s.first_time).slice(0, 5)}
+          limitUp={s => ({ days: s.continuous_days, industry: s.industry, star: renderStar(s) })}
+          quote={s => s.latest_price} selected={selectedCodes} toggle={toggleSelectCode}
+          adding={pending} onAdd={updateWatchlist}
+          facts={s => [['首次封板', formatFirstTime(s.first_time)], ['所属行业', s.industry], ['连板天数', s.continuous_days]]} />
       ) : stocks && stocks.length > 0 ? (
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden">
           <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
@@ -146,10 +176,10 @@ export default function Auction() {
               <thead className="bg-gray-50 dark:bg-gray-700">
                 <tr>
                   <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">股票名称</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">连板数</th>
                   <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">首次封板</th>
                   <th className="px-4 py-3 text-left text-xs font-medium text-yellow-600 dark:text-yellow-400 uppercase tracking-wider">所属行业</th>
                   <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">最新价</th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">今日涨幅</th>
                   <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">操作</th>
                 </tr>
               </thead>
@@ -158,9 +188,11 @@ export default function Auction() {
                   <tr key={stock.code || index} className="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
                     <td className="px-4 py-4 whitespace-nowrap text-sm font-bold text-gray-900 dark:text-white">
                       {stock.name}（{stock.code}）
+                    </td>
+                    <td className="px-4 py-4 text-center">
                       {stock.continuous_days > 0 && (
-                        <span className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 align-middle text-xs font-bold ${continuousBadgeClass(stock.continuous_days)}`}>
-                          {stock.continuous_days}连板
+                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 align-middle text-xs font-bold ${continuousBadgeClass(stock.continuous_days)}`}>
+                          {stock.continuous_days === 1 ? '首板' : stock.continuous_days + '连板'}
                         </span>
                       )}
                     </td>
@@ -172,14 +204,6 @@ export default function Auction() {
                     </td>
                     <td className="px-4 py-4 whitespace-nowrap text-sm text-right font-medium text-red-600 dark:text-red-400">
                       {stock.latest_price ? stock.latest_price.toFixed(2) : '-'}
-                    </td>
-                    <td className="px-4 py-4 whitespace-nowrap text-sm text-right">
-                      <span className={`font-medium ${stock.change_percent > 0 ? 'text-red-600 dark:text-red-400' :
-                        stock.change_percent < 0 ? 'text-green-600 dark:text-green-400' :
-                          'text-gray-900 dark:text-white'
-                        }`}>
-                        {stock.change_percent ? stock.change_percent.toFixed(2) + '%' : '-'}
-                      </span>
                     </td>
                     <td className="px-4 py-4 whitespace-nowrap text-sm">
                       <div className="flex items-center gap-2">
@@ -196,13 +220,7 @@ export default function Auction() {
                         >
                           详情
                         </Link>
-                        <button
-                          onClick={() => handleAddWatchlist(stock.code, stock.name)}
-                          disabled={addingMap[stock.code] || addedMap[stock.code]}
-                          className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-emerald-600 hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          {addedMap[stock.code] ? '已加入' : addingMap[stock.code] ? '加入中' : '加入自选'}
-                        </button>
+                        {renderStar(stock)}
                       </div>
                     </td>
                   </tr>
@@ -216,6 +234,17 @@ export default function Auction() {
           数据连接中或暂无数据...
         </div>
       )}
+
+      {removal && <BottomSheet title="移出自选？" onClose={() => setRemoval(null)}>
+        <p className="mb-5 mt-1">{removal.name} <span className="m-sub">{removal.code}</span></p>
+        <div className="m-actions">
+          <button type="button" className="m-action" onClick={() => setRemoval(null)}>取消</button>
+          <button type="button" className="m-primary confirm-remove" onClick={() => {
+            setRemoval(null);
+            void updateWatchlist(removal.code, removal.name, true);
+          }}>确认移除</button>
+        </div>
+      </BottomSheet>}
 
       {/* 多选一 模态 */}
       {showMultiModal && (

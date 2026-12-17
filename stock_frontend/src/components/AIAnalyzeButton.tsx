@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { stockAPI } from '../services/api';
@@ -16,6 +17,21 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
   const prevShowModalRef = useRef(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  // 在浏览器顶层打开，避免被行情弹层的吸顶标题遮挡。
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!showModal || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [showModal]);
+
+  const closeModal = () => {
+    setShowModal(false);
+    setError(null);
+  };
 
   // 获取启用的Agents
   const { data: agents, isLoading: agentsLoading } = useQuery({
@@ -64,6 +80,8 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
   return (
     <>
       <button
+        type="button"
+        aria-haspopup="dialog"
         onClick={() => setShowModal(true)}
         className={`px-4 py-2 bg-gradient-to-r from-purple-600 to-purple-700 text-white rounded-lg hover:from-purple-700 hover:to-purple-800 transition-all shadow-md hover:shadow-lg flex items-center gap-2 ${className}`}
       >
@@ -74,20 +92,22 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
       </button>
 
       {/* 辩论选择弹窗 */}
-      {showModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col">
+      {showModal && createPortal(
+        <dialog ref={dialogRef} aria-labelledby={titleId}
+          onCancel={event => { event.stopPropagation(); closeModal(); }}
+          onClick={event => { if (event.target === event.currentTarget) closeModal(); }}
+          className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border-0 bg-white p-0 text-gray-900 shadow-xl backdrop:bg-black/50 dark:bg-gray-800 dark:text-white">
+          <div className="flex max-h-[90dvh] flex-col">
             {/* 头部 */}
-            <div className="flex items-center justify-between p-6 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 px-4 py-2 dark:border-gray-700 sm:px-6 sm:py-4">
+              <h2 id={titleId} className="text-lg font-bold text-gray-900 dark:text-white sm:text-2xl">
                 TradingAgents 多Agent辩论
               </h2>
               <button
-                onClick={() => {
-                  setShowModal(false);
-                  setError(null);
-                }}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                type="button"
+                aria-label="关闭 AI 分析"
+                onClick={closeModal}
+                className="-mr-2 grid h-11 w-11 shrink-0 place-items-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
               >
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -96,7 +116,7 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
             </div>
 
             {/* 内容 */}
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
               <div className="space-y-4">
                   {/* 模式选择 */}
                   <div>
@@ -105,6 +125,7 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
+                        aria-pressed={mode === 'fast'}
                         onClick={() => setMode('fast')}
                         className={`px-3 py-2 rounded-lg text-sm border ${
                           mode === 'fast'
@@ -116,6 +137,7 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
                         <div className="text-xs opacity-70">思考1 / 辩论1</div>
                       </button>
                       <button
+                        aria-pressed={mode === 'balanced'}
                         onClick={() => setMode('balanced')}
                         className={`px-3 py-2 rounded-lg text-sm border ${
                           mode === 'balanced'
@@ -127,6 +149,7 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
                         <div className="text-xs opacity-70">思考2 / 辩论1</div>
                       </button>
                       <button
+                        aria-pressed={mode === 'deep'}
                         onClick={() => setMode('deep')}
                         className={`px-3 py-2 rounded-lg text-sm border ${
                           mode === 'deep'
@@ -207,7 +230,8 @@ export default function AIAnalyzeButton({ code, className = '' }: AIAnalyzeButto
               </div>
             </div>
           </div>
-        </div>
+        </dialog>,
+        document.body
       )}
     </>
   );

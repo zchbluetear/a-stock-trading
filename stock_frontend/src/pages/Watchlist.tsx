@@ -5,6 +5,8 @@ import { useWatchlistStore } from '../store/watchlistStore';
 import { stockAPI } from '../services/api';
 import AIAnalyzeButton from '../components/AIAnalyzeButton';
 import type { Agent } from '../services/api';
+import MobileWatchlist from '../components/MobileWatchlist';
+import { useMobile } from '../utils/useMobile';
 // 判断是否在交易时间
 function isTradingTime(): boolean {
   const now = new Date();
@@ -28,6 +30,7 @@ function getRefetchInterval(): number {
 }
 
 export default function Watchlist() {
+  const mobile = useMobile();
   const { items, loading, addStock, removeStock, fetchWatchlist } = useWatchlistStore();
   const [codeInput, setCodeInput] = useState('');
   const [adding, setAdding] = useState(false);
@@ -45,8 +48,8 @@ export default function Watchlist() {
   });
 
   useEffect(() => {
-    fetchWatchlist();
-  }, [fetchWatchlist]);
+    if (!mobile) fetchWatchlist();
+  }, [fetchWatchlist, mobile]);
 
   useEffect(() => {
     if (showMultiModal && agents && agents.length > 0 && selectedAgentIds.length === 0) {
@@ -124,6 +127,11 @@ export default function Watchlist() {
 
   return (
     <div className="space-y-6">
+      {mobile ? <MobileWatchlist onCompare={codes => {
+        setSelectedCodes(codes);
+        setMultiError(null);
+        setShowMultiModal(true);
+      }} /> : <>
       {selectedCodes.length >= 2 && (
         <div className="flex justify-end">
             <button
@@ -181,6 +189,7 @@ export default function Watchlist() {
         </div>
       </div>
 
+      </>}
       {/* 多选一 模态 */}
       {showMultiModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">

@@ -764,7 +764,7 @@ def calculate_stock_volume_prediction(code: str, name: str = None, date_str: str
         return None
 
 
-def get_market_sentiment_stats(days=30):
+def get_market_sentiment_stats(days=30, *, as_of=None):
     """
     综合调用 akshare 接口，整理最近交易日的情绪基础数据集 DataFrame。
     """
@@ -773,17 +773,26 @@ def get_market_sentiment_stats(days=30):
         from concurrent.futures import ThreadPoolExecutor, as_completed
         
         # 获取交易日历
-        trade_dates_df = ak.tool_trade_date_hist_sina()
+        calendar_api = getattr(ak, 'calendar_trade_date_hist_sina', None) or getattr(ak, 'tool_trade_date_hist_sina')
+        trade_dates_df = calendar_api()
         trade_dates_df['trade_date'] = pd.to_datetime(trade_dates_df['trade_date'])
         now = datetime.now()
-        
+        if as_of is not None:
+            # 盘前数据源可能仍提供昨天的池子，避免把它标成今天。
+            now = as_of.replace(tzinfo=None)
+            if now.hour * 60 + now.minute < 9 * 60 + 25:
+                now -= timedelta(days=1)
+
         # 筛选最近的交易日
         recent_dates = trade_dates_df[trade_dates_df['trade_date'] <= now]['trade_date'].dt.strftime('%Y%m%d').tolist()[-days:]
+        if as_of is not None:
+            recent_dates.reverse()
         
         data_list = []
         
         def fetch_date(date_str):
             zt_count, dt_count, zb_count = 0, 0, 0
+            zt_df = dt_df = zb_df = None
             two_to_three_rate = 0.0
             
             # 分别获取，避免一个接口报错导致整天数据丢失
@@ -817,6 +826,7 @@ def get_market_sentiment_stats(days=30):
             # 如果都为0，可能是接口完全无数据返回，使用默认值占位以保证交易日不丢失
             if zt_count == 0 and dt_count == 0 and zb_count == 0:
                 return {
+                    'placeholder': True,
                     'date': date_str,
                     'limit_up_count': 50,
                     'limit_down_count': 10,
@@ -827,6 +837,8 @@ def get_market_sentiment_stats(days=30):
                 }
                 
             return {
+                'placeholder': False,
+                'incomplete': any(pool is None for pool in (zt_df, dt_df, zb_df)),
                 'date': date_str,
                 'limit_up_count': zt_count,
                 'limit_down_count': dt_count,
@@ -860,7 +872,8 @@ def get_market_sentiment_stats(days=30):
         fallback_data = []
         try:
             import akshare as ak
-            trade_dates_df = ak.tool_trade_date_hist_sina()
+            calendar_api = getattr(ak, 'calendar_trade_date_hist_sina', None) or getattr(ak, 'tool_trade_date_hist_sina')
+            trade_dates_df = calendar_api()
             trade_dates_df['trade_date'] = pd.to_datetime(trade_dates_df['trade_date'])
             now = datetime.now()
             recent_dates = trade_dates_df[trade_dates_df['trade_date'] <= now]['trade_date'].dt.strftime('%Y%m%d').tolist()[-days:]
@@ -878,6 +891,7 @@ def get_market_sentiment_stats(days=30):
 
         for d in recent_dates:
             fallback_data.append({
+                'placeholder': True,
                 'date': d,
                 'limit_up_count': 50,
                 'limit_down_count': 10,

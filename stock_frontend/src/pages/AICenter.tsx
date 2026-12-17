@@ -13,7 +13,7 @@ export default function AICenter() {
   const ActiveComponent = activeTab.component;
 
   return (
-    <div className="space-y-4">
+    <div className="ai-center space-y-4">
       <nav aria-label="AI中心功能" className="-mx-1 overflow-x-auto px-1">
         <div className="flex min-w-max gap-2 border-b border-gray-200 dark:border-gray-700">
           {tabs.map((tab) => {

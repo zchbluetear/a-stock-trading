@@ -2,9 +2,12 @@ import { useQuery } from '@tanstack/react-query';
 import { stockAPI } from '../services/api';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { continuousBadgeClass } from '../utils/continuousBadge';
-import { Link, useNavigate } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useState } from 'react';
 import LoadingSpinner from '../components/LoadingSpinner';
+import MobileResults from '../components/MobileResults';
+import { price, percent } from '../components/MobileQuotes';
+import { useMobile } from '../utils/useMobile';
 
 interface StrongStock {
   code: string;
@@ -126,17 +129,44 @@ const TIME_OPTIONS = [
   '11:00', '11:15', '11:30', '13:00', '13:30', '14:00', '14:30', '15:00'
 ];
 
+function StrategyStatus({ loading, error, retry }: {
+  loading: boolean;
+  error: Error | null;
+  retry: () => void;
+}) {
+  return (
+    <div role={error && !loading ? 'alert' : 'status'}
+      className="m-card flex min-h-40 flex-col items-center justify-center gap-3 px-5 py-8 text-center text-sm text-[var(--m-sub)]">
+      {loading ? (
+        <>
+          <LoadingSpinner />
+          <p>正在筛选股票…</p>
+        </>
+      ) : error ? (
+        <>
+          <p>选股结果加载失败，请稍后重试</p>
+          <button type="button" className="m-primary px-6" onClick={() => retry()}>重试</button>
+        </>
+      ) : (
+        <>
+          <svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="10" cy="10" r="7" />
+            <path d="m15 15 6 6M7 10h6" />
+          </svg>
+          <p>暂无符合条件的股票</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function Strategy() {
+  const mobile = useMobile();
   const [strategyType, setStrategyType] = useState<StrategyTab>('n_shape');
   const [limitTime, setLimitTime] = useState('11:30');
-  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
-  const [showMultiModal, setShowMultiModal] = useState(false);
-  const [selectedAgentIds, setSelectedAgentIds] = useState<number[]>([]);
-  const [multiMode, setMultiMode] = useState<'fast' | 'balanced' | 'deep'>('fast');
-  const [multiError, setMultiError] = useState<string | null>(null);
   const [addingMap, setAddingMap] = useState<Record<string, boolean>>({});
   const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
-  const navigate = useNavigate();
 
   const isStrongStocks = strategyType === 'strong_stocks';
   const isNineTurn = strategyType === 'nine_turn';
@@ -215,18 +245,6 @@ export default function Strategy() {
 
   const strategyIsFetching = isStrongStocks ? isFetching : isNineTurn ? nineIsFetching : isTrend ? trendIsFetching : isBreakout ? breakoutIsFetching : nShapeIsFetching;
 
-  const { data: agents, isLoading: agentsLoading } = useQuery({
-    queryKey: ['agents', 'enabled'],
-    queryFn: () => stockAPI.getAgents(true),
-    enabled: showMultiModal,
-  });
-
-  useEffect(() => {
-    if (showMultiModal && agents && agents.length > 0 && selectedAgentIds.length === 0) {
-      setSelectedAgentIds(agents.map((agent) => agent.id));
-    }
-  }, [showMultiModal, agents, selectedAgentIds.length]);
-
   // 格式化涨停时间显示到分钟（将092500转为09:25）
   const formatLimitTime = (time: string | null | undefined): string => {
     if (!time) return '-';
@@ -238,12 +256,6 @@ export default function Strategy() {
       return `0${str.slice(0, 1)}:${str.slice(1, 3)}`;
     }
     return str;
-  };
-
-  const toggleSelectCode = (code: string) => {
-    setSelectedCodes((prev) =>
-      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
-    );
   };
 
   const handleAddWatchlist = async (code: string, name: string) => {
@@ -261,59 +273,30 @@ export default function Strategy() {
     }
   };
 
-  const handleOpenMulti = () => {
-    if (selectedCodes.length < 2) {
-      setMultiError('请至少勾选2只股票');
-      return;
-    }
-    setMultiError(null);
-    setShowMultiModal(true);
-  };
-
-  const handleStartMulti = async () => {
-    if (selectedCodes.length < 2) {
-      setMultiError('请至少勾选2只股票');
-      return;
-    }
-    if (selectedAgentIds.length < 2) {
-      setMultiError('至少选择2个Agent参与辩论');
-      return;
-    }
-    setMultiError(null);
-    try {
-      const modeConfig = {
-        fast: { analysisRounds: 1, debateRounds: 1 },
-        balanced: { analysisRounds: 2, debateRounds: 1 },
-        deep: { analysisRounds: 3, debateRounds: 2 },
-      }[multiMode];
-      const res = await stockAPI.startMultiSelectDebate(
-        selectedCodes,
-        selectedAgentIds,
-        modeConfig.analysisRounds,
-        modeConfig.debateRounds
-      );
-      setShowMultiModal(false);
-      const params = new URLSearchParams();
-      params.set('job_id', res.job_id);
-      params.set('code', selectedCodes.join(','));
-      navigate(`/ai-debate?${params.toString()}`);
-    } catch (e) {
-      console.error('多选一任务启动失败:', e);
-      setMultiError('启动多选一任务失败，请稍后重试');
-    }
-  };
-
+  const actions = { adding: addingMap, added: addedMap, onAdd: handleAddWatchlist };
+  // 首次加载或请求失败时，也可以查看当前策略的条件。
+  const rule = {
+    n_shape: nShapeData?.description || '首板收盘涨停，随后整理 3–5 个交易日。每天成交量低于首板日，涨跌幅在 -2.5% 至 +2.5% 之间，最低价不低于首板最低价。二次启动日涨幅达到 5% 或以上。',
+    strong_stocks: data?.description || `前两个交易日均在 ${limitTime} 前涨停，今日未涨停。`,
+    nine_turn: nineData?.description || '仅显示完成 TD Sequential 9 转信号（TD = 9）的股票。',
+    trend_following: trendData?.description || '均线多头排列，回调不破 MA20，MACD 在零轴上方。',
+    breakout: breakoutData?.description || '突破 20 日平台，放量确认，MA20 向上。',
+  }[strategyType];
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 strategy-page">
       {/* 策略切换标签 */}
-      <div className="mb-4 border-b border-gray-200 dark:border-gray-700">
-        <div className="flex gap-2">
+      <div className="strategy-picker-bar mb-4 border-b border-gray-200 dark:border-gray-700">
+        <div className="strategy-picks flex gap-2">
           {STRATEGY_TABS.map((tab) => {
             const active = tab.key === strategyType;
             return (
               <button
                 key={tab.key}
-                onClick={() => setStrategyType(tab.key)}
+                aria-pressed={active}
+                onClick={() => {
+                  if (mobile && !active) window.scrollTo(0, 0);
+                  setStrategyType(tab.key);
+                }}
                 className={`inline-flex min-h-10 items-center border-b-2 px-4 text-sm font-medium transition-colors ${
                   active
                     ? 'border-blue-600 text-blue-700 dark:text-blue-300'
@@ -328,7 +311,7 @@ export default function Strategy() {
       </div>
 
       {/* 筛选结果标题和刷新按钮 - 根据策略切换 */}
-      <div className="mb-4 w-full min-w-0">
+      <div className="strategy-tools mb-4 w-full min-w-0">
         <div className="flex w-full min-w-0 flex-nowrap items-center justify-between gap-1 sm:gap-3">
         <h2 className="min-w-0 shrink-0 whitespace-nowrap text-sm font-semibold text-gray-900 dark:text-white sm:text-xl">
           {isStrongStocks && data && <span className="text-xs font-normal text-gray-500 dark:text-gray-400 sm:text-sm">共{data.count}只</span>}
@@ -352,14 +335,6 @@ export default function Strategy() {
                 ))}
               </select>
             </label>
-          )}
-          {isStrongStocks && selectedCodes.length >= 2 && (
-            <button
-              onClick={handleOpenMulti}
-              className="flex items-center gap-1 rounded-lg bg-purple-600 px-1.5 py-1.5 text-[10px] text-white transition-colors hover:bg-purple-700 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
-            >
-              <span className="sm:hidden">AI</span><span className="hidden sm:inline">多选一 AI分析</span>
-            </button>
           )}
           {isNineTurn && nineUpdatedAt > 0 && (
             <span className="shrink-0 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400 sm:text-sm">
@@ -402,16 +377,25 @@ export default function Strategy() {
         </div>
       </div>
 
+      <details key={strategyType} className={mobile ? 'm-card m-rule mb-3' : 'mb-4 rounded-lg bg-white text-gray-700 dark:bg-gray-800 dark:text-gray-300'}>
+        <summary className="cursor-pointer px-4 py-3 text-sm">选股条件</summary>
+        <p className="px-4 pb-4 text-sm leading-relaxed">{rule}</p>
+      </details>
+
       {isNShape && (
-        nShapeLoading ? <div className="flex justify-center py-12"><LoadingSpinner size="large" /></div>
-          : nShapeError ? <div className="text-center py-12 text-red-500">加载失败: {(nShapeError as Error).message}</div>
-            : !nShapeData || nShapeData.stocks.length === 0 ? (
-              <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-                <p className="text-gray-500 dark:text-gray-400">暂无符合N形启动条件的股票</p>
-              </div>
+        nShapeLoading || nShapeError || !nShapeData?.stocks.length ? (
+          <StrategyStatus loading={nShapeLoading} error={nShapeError} retry={nShapeRefetch} />
+        ) : mobile ? (
+              <MobileResults rows={nShapeData.stocks} {...actions} metricName="整理" metric={s => s.middle_days + '天'}
+                quote={s => s.current_price}
+                facts={s => [
+                  ['首板日期', s.first_limit_up_date], ['首板涨幅', percent(s.first_limit_up_pct)],
+                  ['整理天数', s.middle_days + ' 天'], ['整理均量 / 首板量', price(s.middle_volume_ratio) + '×'],
+                  ['整理最低', price(s.middle_low)], ['首板最低', price(s.first_limit_up_low)],
+                  ['二次启动', percent(s.second_start_pct)],
+                ]} />
             ) : (
               <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden shadow">
-                <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400">首板实际涨停后缩量整理 3–5 个交易日（每个整理日成交量均低于首板日，每日涨跌幅 -2.5% 至 +2.5%），期间最低价不低于首板最低价，二次启动日涨幅达到 5%（含 5%）。</p>
                 <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="N形启动选股结果">
                   <table className="min-w-full whitespace-nowrap divide-y divide-gray-200 dark:divide-gray-700">
                     <thead className="bg-gray-50 dark:bg-gray-900"><tr>
@@ -443,31 +427,18 @@ export default function Strategy() {
 
       {/* 二板分歧策略 - 股票列表 */}
       {isStrongStocks && (
-        isLoading ? (
-          <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-12">
-            <div className="flex flex-col items-center justify-center">
-              <LoadingSpinner size="large" />
-              <p className="mt-4 text-gray-500 dark:text-gray-400">正在加载数据...</p>
-            </div>
-          </div>
-        ) : error ? (
-          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-            <h3 className="text-red-800 dark:text-red-300 font-medium">加载数据失败</h3>
-            <p className="text-red-600 dark:text-red-400 text-sm mt-1">{String(error)}</p>
-            <button
-              onClick={() => refetch()}
-              className="mt-3 px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 transition-colors"
-            >
-              重试
-            </button>
-          </div>
-        ) : !data || data.stocks.length === 0 ? (
-          <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-            <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-            </svg>
-            <p className="mt-2 text-gray-500 dark:text-gray-400">暂无符合条件的股票</p>
-          </div>
+        isLoading || error || !data?.stocks.length ? (
+          <StrategyStatus loading={isLoading} error={error} retry={refetch} />
+        ) : mobile ? (
+          <MobileResults rows={data.stocks} {...actions} metricName="评分" metric={s => s.score} streak={s => s.consecutive_days}
+            quote={s => s.current_price}
+            facts={s => [
+              ['评分', s.score], ['建议', s.score >= 80 ? '重点关注' : s.score >= 60 ? '可关注' : s.score >= 40 ? '一般' : '回避'],
+              ['板块', s.sector_name || s.industry || '—'], ['强度', s.strength_type],
+              ['T-1 封板', formatLimitTime(s.t1_limit_time)], ['T-2 封板', formatLimitTime(s.t2_limit_time)],
+              ['250 日振幅', s.amplitude_250 == null ? '—' : s.amplitude_250 + '×'],
+              ['60 日平台', s.breakout_60 == null ? '—' : s.breakout_60 ? '已突破' : '未突破'],
+            ]} />
         ) : (
           <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden shadow">
             <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
@@ -542,7 +513,6 @@ export default function Strategy() {
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap text-sm">
                         <div className="flex items-center gap-2">
-                          <input type="checkbox" aria-label={`选择${stock.name}`} checked={selectedCodes.includes(stock.code)} onChange={() => toggleSelectCode(stock.code)} className="rounded" />
                           <Link to={`/stock/${stock.code}`} className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 transition-colors">详情</Link>
                           <button onClick={() => handleAddWatchlist(stock.code, stock.name)} disabled={addingMap[stock.code] || addedMap[stock.code]} className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-emerald-600 hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                             {addedMap[stock.code] ? '已加入' : addingMap[stock.code] ? '加入中' : '加入自选'}
@@ -561,26 +531,15 @@ export default function Strategy() {
 
       {/* 九九归一 - 股票列表 */}
       {isNineTurn && (
-        nineLoading ? (
-          <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-12">
-            <div className="flex flex-col items-center justify-center">
-              <LoadingSpinner size="large" />
-              <p className="mt-4 text-gray-500 dark:text-gray-400">正在扫描全市场，请稍候（约需1~2分钟）...</p>
-            </div>
-          </div>
-        ) : nineError ? (
-          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-            <h3 className="text-red-800 dark:text-red-300 font-medium">加载数据失败</h3>
-            <p className="text-red-600 dark:text-red-400 text-sm mt-1">{String(nineError)}</p>
-            <button onClick={() => nineRefetch()} className="mt-3 px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 transition-colors">重试</button>
-          </div>
-        ) : !nineData || nineData.stocks.length === 0 ? (
-          <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-            <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-            </svg>
-            <p className="mt-2 text-gray-500 dark:text-gray-400">暂无符合9转信号的股票</p>
-          </div>
+        nineLoading || nineError || !nineData?.stocks.length ? (
+          <StrategyStatus loading={nineLoading} error={nineError} retry={nineRefetch} />
+        ) : mobile ? (
+          <MobileResults rows={nineData.stocks} {...actions} metricName="评分" metric={s => s.score}
+            quote={s => s.current_price}
+            facts={s => [
+              ['评分', s.score], ['建议', s.score_label],
+              ['信号', s.direction_label + ' ' + s.td_count + '/9'], ['MA5', price(s.ma5)],
+            ]} />
         ) : (
           <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden shadow">
             <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
@@ -654,14 +613,15 @@ export default function Strategy() {
 
       {/* 趋势跟踪 - 股票列表 */}
       {isTrend && (
-        trendLoading ? (
-          <div className="flex flex-col items-center justify-center py-12"><LoadingSpinner size="large" /><p className="mt-3 text-sm text-gray-500 dark:text-gray-400">扫描趋势股...</p></div>
-        ) : trendError ? (
-          <div className="text-center py-12 text-red-500">加载失败: {(trendError as Error).message}</div>
-        ) : !trendData || trendData.stocks.length === 0 ? (
-          <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-            <p className="text-gray-500 dark:text-gray-400">暂无符合趋势跟踪条件的股票</p>
-          </div>
+        trendLoading || trendError || !trendData?.stocks.length ? (
+          <StrategyStatus loading={trendLoading} error={trendError} retry={trendRefetch} />
+        ) : mobile ? (
+          <MobileResults rows={trendData.stocks} {...actions} metricName="评分" metric={s => s.score}
+            quote={s => s.current_price}
+            facts={s => [
+              ['评分', s.score], ['建议', s.score >= 75 ? '强趋势' : s.score >= 55 ? '可关注' : '一般'],
+              ['MA20五日涨幅', percent(s.ma20_slope)], ['股价偏离MA20', price(s.pullback_pct) + '%'],
+            ]} />
         ) : (
           <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden shadow">
             <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
@@ -673,10 +633,9 @@ export default function Strategy() {
                     <th className="px-4 py-2.5 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">评分</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">名称</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">当前价</th>
-                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">MA20斜率</th>
-                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">回调幅度</th>
+                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">MA20五日涨幅</th>
+                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">股价偏离MA20</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">MACD</th>
-                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">量比</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">操作</th>
                   </tr>
                 </thead>
@@ -708,7 +667,6 @@ export default function Strategy() {
                           {stock.macd_ok ? 'DIF>DEA>0' : '未确认'}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-sm text-gray-900 dark:text-white">{stock.vol_ratio.toFixed(2)}</td>
                       <td className="px-4 py-2.5 text-sm">
                         <div className="flex items-center gap-2">
                           <Link to={`/stock/${stock.code}`} className="inline-flex items-center px-3 py-1 text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700">详情</Link>
@@ -729,14 +687,16 @@ export default function Strategy() {
 
       {/* 突破策略 - 股票列表 */}
       {isBreakout && (
-        breakoutLoading ? (
-          <div className="flex flex-col items-center justify-center py-12"><LoadingSpinner size="large" /><p className="mt-3 text-sm text-gray-500 dark:text-gray-400">扫描突破股...</p></div>
-        ) : breakoutError ? (
-          <div className="text-center py-12 text-red-500">加载失败: {(breakoutError as Error).message}</div>
-        ) : !breakoutData || breakoutData.stocks.length === 0 ? (
-          <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-            <p className="text-gray-500 dark:text-gray-400">暂无符合突破条件的股票</p>
-          </div>
+        breakoutLoading || breakoutError || !breakoutData?.stocks.length ? (
+          <StrategyStatus loading={breakoutLoading} error={breakoutError} retry={breakoutRefetch} />
+        ) : mobile ? (
+          <MobileResults rows={breakoutData.stocks} {...actions} metricName="评分" metric={s => s.score}
+            quote={s => s.current_price}
+            facts={s => [
+              ['评分', s.score], ['建议', s.score >= 75 ? '强突破' : s.score >= 55 ? '可关注' : '一般'],
+              ['平台高点', price(s.platform_high)], ['平台低点', price(s.platform_low)],
+              ['突破幅度', percent(s.breakout_pct)], ['放量倍数', price(s.vol_surge) + '×'],
+            ]} />
         ) : (
           <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden shadow">
             <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
@@ -751,7 +711,6 @@ export default function Strategy() {
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">平台上沿</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">突破幅度</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">放量倍数</th>
-                    <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">平台振幅</th>
                     <th className="px-4 py-2.5 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">操作</th>
                   </tr>
                 </thead>
@@ -783,7 +742,6 @@ export default function Strategy() {
                           {stock.vol_surge.toFixed(1)}x
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-sm text-gray-900 dark:text-white">{stock.amplitude.toFixed(1)}%</td>
                       <td className="px-4 py-2.5 text-sm">
                         <div className="flex items-center gap-2">
                           <Link to={`/stock/${stock.code}`} className="inline-flex items-center px-3 py-1 text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700">详情</Link>
@@ -800,116 +758,6 @@ export default function Strategy() {
             </div>
           </div>
         )
-      )}
-
-      {/* 多选一 模态 */}
-      {showMultiModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between p-4 sm:p-6 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-xl font-bold text-gray-900 dark:text-white">多选一 AI分析</h2>
-              <button
-                onClick={() => {
-                  setShowMultiModal(false);
-                  setMultiError(null);
-                }}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-              <div className="text-sm text-gray-600 dark:text-gray-400">
-                本模式要求从所选股票中<strong>必须选择一只</strong>进行买入决策。
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  选择模式
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    onClick={() => setMultiMode('fast')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'fast'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    快速模式
-                    <div className="text-xs opacity-70">思考1 / 辩论1</div>
-                  </button>
-                  <button
-                    onClick={() => setMultiMode('balanced')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'balanced'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    均衡模式
-                    <div className="text-xs opacity-70">思考2 / 辩论1</div>
-                  </button>
-                  <button
-                    onClick={() => setMultiMode('deep')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'deep'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    深入模式
-                    <div className="text-xs opacity-70">思考3 / 辩论2</div>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  选择参与辩论的Agent（至少2个）
-                </label>
-                {agentsLoading ? (
-                  <div className="text-gray-500">加载中...</div>
-                ) : agents && agents.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {agents.map((agent) => (
-                      <label
-                        key={agent.id}
-                        className="flex items-center gap-2 p-2 border border-gray-200 dark:border-gray-700 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedAgentIds.includes(agent.id)}
-                          onChange={() =>
-                            setSelectedAgentIds((prev) =>
-                              prev.includes(agent.id) ? prev.filter((id) => id !== agent.id) : [...prev, agent.id]
-                            )
-                          }
-                          className="rounded"
-                        />
-                        <span className="text-sm text-gray-900 dark:text-white">
-                          {agent.name} ({agent.type})
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-gray-500">暂无启用的Agent，请先在配置页面添加</div>
-                )}
-              </div>
-              {multiError && (
-                <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-3 text-red-700 dark:text-red-400 text-sm">
-                  {multiError}
-                </div>
-              )}
-
-              <button
-                onClick={handleStartMulti}
-                className="w-full px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-all font-semibold"
-              >
-                启动多选一分析
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

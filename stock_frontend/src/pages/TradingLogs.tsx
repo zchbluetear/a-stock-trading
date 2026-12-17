@@ -1,4 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import StrategyRefreshButton from '../components/StrategyRefreshButton';
+import { useMobile } from '../utils/useMobile';
+import { tone, percent } from '../components/MobileQuotes';
 import { stockAPI } from '../services/api';
 import type { TradingLog, TradeAction, TradeTag, TradingLogStatistics } from '../services/api';
 
@@ -38,6 +41,7 @@ const getDateRange = (key: string): { from: string; to: string } => {
 };
 
 export default function TradingLogs() {
+  const mobile = useMobile();
   const [logs, setLogs] = useState<TradingLog[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -80,6 +84,11 @@ export default function TradingLogs() {
   const [detailId, setDetailId] = useState<number | null>(null);
   const [detailActions, setDetailActions] = useState<TradeAction[]>([]);
   const [detailLog, setDetailLog] = useState<TradingLog | null>(null);
+  useEffect(() => {
+    if (mobile && detailId && detailLog?.id === detailId) {
+      document.getElementById('trade-detail')?.scrollIntoView({ block: 'start' });
+    }
+  }, [mobile, detailId, detailLog?.id]);
   const [showActionForm, setShowActionForm] = useState(false);
   const [actionForm, setActionForm] = useState(defaultActionForm);
   const [detailTags, setDetailTags] = useState<TradeTag[]>([]);
@@ -92,8 +101,10 @@ export default function TradingLogs() {
     setTimeout(() => setSaveMsg(null), 3000);
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const latestRequest = useRef(0);
+  const load = useCallback(async (background = false) => {
+    const request = ++latestRequest.current;
+    if (!background) setLoading(true);
     setError(null);
     try {
       const res = await stockAPI.getTradingLogs({
@@ -105,12 +116,13 @@ export default function TradingLogs() {
         page,
         per_page: perPage,
       });
+      if (request !== latestRequest.current) return;
       setLogs(res.items);
       setTotal(res.total);
     } catch (e) {
-      setError((e as Error).message);
+      if (request === latestRequest.current) setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, [statusFilter, search, dateFrom, dateTo, tagFilter, page, perPage]);
 
@@ -152,6 +164,7 @@ export default function TradingLogs() {
   }, [logs]);
 
   const handleStartDetail = (item: TradingLog) => {
+    setDetailLog(null);
     setDetailId(item.id);
     setIsAdding(false);
     setShowActionForm(false);
@@ -307,13 +320,13 @@ export default function TradingLogs() {
       <div className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 p-4 sm:p-6">
         <p className="font-semibold text-red-700 dark:text-red-400 mb-1">加载失败</p>
         <p className="text-sm text-red-600 dark:text-red-300">{error}</p>
-        <button onClick={load} className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700">重试</button>
+        <button onClick={() => load()} className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700">重试</button>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="trade-page space-y-4">
       {/* 看板控制按钮 */}
       {stats && stats.total_trades > 0 && (
         <div className="flex justify-end">
@@ -353,7 +366,7 @@ export default function TradingLogs() {
       )}
 
       {/* 工具栏 */}
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+      <div className="trade-tools flex flex-wrap items-center gap-2 sm:gap-3">
         {/* 第一组：搜索框 + 状态筛选（手机端同行） */}
         <div className="flex gap-2 flex-1 sm:flex-none">
           <div className="relative min-w-0 flex-1 sm:w-48">
@@ -406,13 +419,7 @@ export default function TradingLogs() {
           </select>
         )}
 
-        <button onClick={load}
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gray-100 px-2 py-2 text-sm text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:px-3">
-          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          刷新
-        </button>
+        <StrategyRefreshButton onRefresh={() => load(true)} />
         {/* 桌面端：新增买入 + 标签管理同行 */}
         <div className="hidden sm:flex gap-2 whitespace-nowrap">
           <button onClick={() => { setIsAdding(!isAdding); setDetailId(null); setBuyForm(defaultBuyForm); }}
@@ -530,7 +537,7 @@ export default function TradingLogs() {
 
       {/* 详情面板 */}
       {detailId !== null && detailLog && (
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 border border-yellow-200 dark:border-yellow-800 space-y-4">
+        <div id="trade-detail" className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 border border-yellow-200 dark:border-yellow-800 space-y-4">
           {/* 区域 A：基本信息 */}
           <div className="flex items-center justify-between">
             <h3 className="font-medium text-gray-900 dark:text-white">
@@ -722,8 +729,30 @@ export default function TradingLogs() {
 
       {/* 表格 */}
       <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
-        <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
-        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
+        {mobile ? <div className="m-logs">
+          {!logs.length && <p className="m-empty">暂无交易记录</p>}
+          {logs.map(item => {
+            const result = item.net_profit ?? item.profit_amount;
+            return <article key={item.id}>
+              <div className="m-between">
+                <h3>{item.name || item.code} <small>{item.name && item.code}</small></h3>
+                <span className="m-sub">{item.status === 'open' ? '持仓中' : '已清仓'}</span>
+              </div>
+              <div className="m-between"><span className="m-sub">{item.net_profit != null ? '净盈亏' : '盈亏'}</span>
+                <strong className={tone(result)}>{result != null && result > 0 ? '+' : ''}{fmtNum(result)} {item.profit_percent != null && '(' + percent(item.profit_percent) + ')'}</strong>
+              </div>
+              <div className="m-between"><span className="m-sub">{formatTime(item.buy_time)} 买入</span><b>{fmtNum(item.buy_price)} × {item.buy_quantity} 股</b></div>
+              {item.sell_time && <div className="m-between"><span className="m-sub">{formatTime(item.sell_time)} 卖出</span><b>{fmtNum(item.sell_price)}</b></div>}
+              <div className="m-between m-sub"><span>持仓 {item.holding_quantity ?? item.buy_quantity} 股</span><span>手续费 {fmtNum(item.total_fee)}</span></div>
+              {item.buy_logic && <p>{item.buy_logic}</p>}
+              {!!item.tags?.length && <p className="m-sub">{item.tags.map(tag => '#' + tag.name).join('　')}</p>}
+              <div className="m-between">
+                <button className="m-link" onClick={() => handleStartDetail(item)}>详情 / 分批记录</button>
+                <button className="m-link m-del" onClick={() => handleDelete(item.id, item.name || item.code)}>删除</button>
+              </div>
+            </article>;
+          })}
+        </div> : <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
           <table className="w-full min-w-[1100px] whitespace-nowrap divide-y divide-gray-200 text-sm dark:divide-gray-700">
             <thead className="bg-gray-50 dark:bg-gray-900">
               <tr>
@@ -823,7 +852,7 @@ export default function TradingLogs() {
               })}
             </tbody>
           </table>
-        </div>
+        </div>}
 
         {/* 分页控件 */}
         {total > 0 && (

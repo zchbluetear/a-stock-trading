@@ -21,6 +21,8 @@ export interface MarketMoversResponse {
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:5001`;
 
 export interface StockRealtime {
+  date?: string;
+  time?: string;
   code: string;
   name: string;
   current_price: number;
@@ -31,13 +33,14 @@ export interface StockRealtime {
   low: number;
   open: number;
   yesterday_close: number;
-  turnover_rate?: number; // 换手率
+  turnover_rate?: number | null; // 换手率
 }
 
 export interface StockComprehensive {
   code: string;
   realtime: StockRealtime;
   daily_count: number;
+  daily?: Record<string, string | number | null>[];
   indicators?: any;
   money_flow?: any;
   fundamental?: any;
@@ -205,6 +208,7 @@ export interface SentimentData {
     }
   };
   history: Array<{
+    placeholder?: boolean;
     date: string;
     score: number;
     smooth_score: number;
@@ -261,8 +265,8 @@ class StockAPI {
   }
 
   // 数据获取API
-  async getMarketSentiment(days: number = 30): Promise<SentimentData> {
-    const data = await this.request<{ success: boolean; summary: SentimentData['summary']; history: SentimentData['history'] }>(`/api/market/sentiment?days=${days}`);
+  async getMarketSentiment(days: number = 30, validOnly = false): Promise<SentimentData> {
+    const data = await this.request<SentimentData>(`/api/market/sentiment?days=${days}${validOnly ? '&valid_only=1' : ''}`);
     return {
       summary: data.summary,
       history: data.history
@@ -273,6 +277,36 @@ class StockAPI {
     const response = await this.request<any>(`/api/sina/realtime/${code}`);
     // 后端返回格式可能是 { data: {...} } 或直接返回数据
     return response.data || response;
+  }
+
+  async getCirculatingShares(code: string, signal: AbortSignal): Promise<number> {
+    const { circulating_shares } = await this.request<{ circulating_shares: number | null }>(
+      `/api/sina/fundamental/${encodeURIComponent(code)}`, { signal }
+    );
+    if (circulating_shares == null || !Number.isFinite(circulating_shares) || circulating_shares <= 0) {
+      throw new Error('暂无流通股本');
+    }
+    return circulating_shares * 1e8; // 接口单位为亿股，实时成交量单位为股
+  }
+
+  async getMinuteBars(code: string, signal: AbortSignal) {
+    const result = await this.request<{ data: {
+      datetime: string; open: number; high: number; low: number; close: number;
+    }[] }>(`/api/sina/minute/${encodeURIComponent(code)}?scale=1&datalen=240`, { signal });
+    const day = result.data?.at(-1)?.datetime?.slice(0, 10);
+    if (!day) throw new Error('暂无分钟 K 线');
+    return result.data.filter(row => row.datetime.startsWith(day));
+  }
+
+  async getIntradayCloses(code: string, date: string, signal: AbortSignal) {
+    const result = await this.request<{ date: string; data: (number | null)[]; count: number }>(
+      `/api/sina/minute/${encodeURIComponent(code)}?scale=1&datalen=240&fields=close`, { signal }
+    );
+    // A failed refresh must not replace the last successful series in React Query.
+    if (result.date !== date || result.data?.length !== 240 || !result.count) {
+      throw new Error('该交易日暂无分时数据');
+    }
+    return result;
   }
 
   async getComprehensive(code: string): Promise<StockComprehensive> {

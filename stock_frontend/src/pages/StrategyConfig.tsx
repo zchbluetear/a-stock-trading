@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { stockAPI } from '../services/api';
+import StrategyRefreshButton from '../components/StrategyRefreshButton';
 import type { StrategyGlobalConfigItem } from '../services/api';
 
 /** 单行编辑态 */
@@ -18,11 +19,14 @@ export default function StrategyConfig() {
   const [search, setSearch] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const data = await stockAPI.getStrategyGlobalConfigs();
-      setConfigs(data);
+      setConfigs(data.map(item =>
+        item.cfg_key === 'kdj_div_enabled' && item.description === 'KDJ顶背离卖出开关(1开0关)'
+          ? { ...item, description: 'KDJ顶背离开关(1开0关)' }
+          : item
+      ));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -81,7 +85,7 @@ export default function StrategyConfig() {
         <p className="font-semibold text-red-700 dark:text-red-400 mb-1">连接 MySQL 失败</p>
         <p className="text-sm text-red-600 dark:text-red-300">{error}</p>
         <button
-          onClick={load}
+          onClick={() => { setLoading(true); void load(); }}
           className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700"
         >
           重试
@@ -106,15 +110,7 @@ export default function StrategyConfig() {
             className="w-full pl-9 pr-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
           />
         </div>
-        <button
-          onClick={load}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-gray-100 px-2 py-2 text-sm text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:gap-1.5 sm:px-3"
-        >
-          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          刷新
-        </button>
+        <StrategyRefreshButton onRefresh={load} disabled={saving} />
         <span className="shrink-0 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400 sm:text-sm">共 {configs.length} 项</span>
       </div>
 
@@ -129,8 +125,7 @@ export default function StrategyConfig() {
       )}
 
       {/* 表格 */}
-      <div className="w-full max-w-2xl overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
-        <p className="px-3 pt-3 mb-2 text-xs text-gray-500 dark:text-gray-400 lg:hidden">左右滑动表格，查看完整信息</p>
+      <div className="m-settings m-params w-full max-w-2xl overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
         <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
           <table className="w-full min-w-[600px] table-fixed whitespace-nowrap divide-y divide-gray-200 text-sm dark:divide-gray-700">
             <thead className="bg-gray-50 dark:bg-gray-900">
@@ -164,6 +159,7 @@ export default function StrategyConfig() {
                   <td className="px-4 py-2 text-sm">
                     {isEditing ? (
                       <input
+                        aria-label={item.description || item.cfg_key}
                         type="text"
                         value={editRow.draft}
                         onChange={e => setEditRow({ ...editRow, draft: e.target.value })}
@@ -196,6 +192,7 @@ export default function StrategyConfig() {
                     ) : (
                       <button
                         onClick={() => startEdit(item)}
+                        aria-label={`编辑${item.description || item.cfg_key}`}
                         className="inline-flex h-6 items-center justify-center rounded bg-blue-600 px-2.5 text-xs leading-none text-white hover:bg-blue-700"
                       >
                         编辑

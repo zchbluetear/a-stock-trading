@@ -1,0 +1,13 @@
+{
+  "name": "静水流深",
+  "short_name": "静水流深",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f4f9",
+  "theme_color": "#f1f4f9",
+  "icons": [
+    { "src": "/market.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

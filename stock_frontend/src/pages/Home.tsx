@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { SentimentDashboard } from './Sentiment';
+import SentimentPanel from '../components/SentimentPanel';
+import { useMobile } from '../utils/useMobile';
+import MobileMarket from '../components/MobileMarket';
 
 // 判断是否在交易时间
 function isTradingTime(): boolean {
@@ -24,6 +26,10 @@ function getRefetchInterval(): number {
 }
 
 export default function Home() {
+  return useMobile() ? <MobileMarket /> : <DesktopHome />;
+}
+
+function DesktopHome() {
   const fetchIndexData = async (code: string) => {
     const apiUrl = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:5001`;
     const res = await fetch(`${apiUrl}/api/sina/realtime/${code}`);
@@ -79,7 +85,7 @@ export default function Home() {
         </div>
       </section>
 
-      <SentimentDashboard />
+      <SentimentPanel />
 
     </div>
   );

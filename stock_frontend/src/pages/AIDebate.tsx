@@ -25,9 +25,9 @@ export default function AIDebate() {
     queryKey: ['ai-debate-status', jobId],
     queryFn: () => stockAPI.getDebateJobStatus(jobId),
     enabled: !!jobId,
-    refetchInterval: (data) => {
-      if (!data) return 2000;
-      return data.status === 'completed' || data.status === 'failed' ? false : 2000;
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === 'completed' || status === 'failed' || status === 'canceled' ? false : 2000;
     },
   });
 
@@ -144,7 +144,7 @@ export default function AIDebate() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="ai-debate space-y-6">
       <style>
         {`
           @keyframes indeterminate {
