@@ -6,10 +6,15 @@ import math
 import re
 import threading
 import time
+import warnings
 from zoneinfo import ZoneInfo
 
 import requests
 from flask import jsonify, request
+from urllib3.exceptions import InsecureRequestWarning
+
+# 仅本数据源跳过证书验证，避免每次抓取时打印未验证请求警告。
+warnings.filterwarnings('ignore', category=InsecureRequestWarning)
 
 TZ = ZoneInfo('Asia/Shanghai')
 SOURCES = {'kaipan': ('开盘啦', 'score'), 'ths': ('同花顺', 'pct')}
@@ -27,6 +32,10 @@ class _SectorTLSAdapter(requests.adapters.HTTPAdapter):
     """
 
     def cert_verify(self, conn, url, verify, cert):
+        # requests 2.32+/urllib3 2.x 下仅返回 None 不会跳过验证，需显式重置连接状态。
+        conn.cert_reqs = 'CERT_NONE'
+        conn.ca_certs = None
+        conn.ca_cert_dir = None
         return None
 
 
