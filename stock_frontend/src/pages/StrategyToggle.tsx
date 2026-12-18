@@ -284,11 +284,11 @@ export default function StrategyToggle() {
             </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-800">
-            {filtered.length === 0 ? (
+            {filtered.length === 0 ? (mobile ? null : (
               <tr>
-                  <td colSpan={mobile ? 4 : 6} className="py-12 text-center text-gray-400 dark:text-gray-500">{search ? '未找到匹配的股票' : '暂无策略配置'}</td>
+                  <td colSpan={6} className="py-12 text-center text-gray-400 dark:text-gray-500">{search ? '未找到匹配的股票' : '暂无策略配置'}</td>
               </tr>
-            ) : filtered.map((item) => (
+            )) : filtered.map((item) => (
               <tr
                 key={item.id}
                 className={mobile ? 'm-stock' : 'transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50'}
@@ -399,6 +399,9 @@ export default function StrategyToggle() {
             ))}
             </tbody>
           </table>
+          {mobile && filtered.length === 0 && (
+            <p className="m-empty">{search ? '未找到匹配的股票' : '暂无策略配置'}</p>
+          )}
         </div>
       </div>
       {mobile && editing && (

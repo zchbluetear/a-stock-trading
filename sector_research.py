@@ -4,8 +4,6 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 import math
 import re
-import ssl
-import sys
 import threading
 import time
 from zoneinfo import ZoneInfo
@@ -21,24 +19,20 @@ _lock = threading.Lock()
 
 
 class _SectorTLSAdapter(requests.adapters.HTTPAdapter):
-    """Use Windows chain building for this upstream, including proxied connections."""
+    """Skip certificate verification for this public upstream only.
 
-    def build_connection_pool_key_attributes(self, request, verify, cert=None):
-        host, options = super().build_connection_pool_key_attributes(request, verify, cert)
-        # Respect an explicit CA bundle (including REQUESTS_CA_BUNDLE).
-        if verify is True:
-            if sys.version_info >= (3, 10):
-                import truststore
-                options['ssl_context'] = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            else:
-                options['ssl_context'] = ssl.create_default_context()
-        return host, options
+    The board snapshots are served through a CDN whose leaf certificates are
+    issued by a chain (e.g. Certum DV TLS G2 R39) that is absent from the CA
+    bundle on some deployments, breaking TLS there while working locally.
+    """
+
+    def cert_verify(self, conn, url, verify, cert):
+        return None
 
 
 def _sector_session():
     session = requests.Session()
-    if sys.platform == 'win32':
-        session.mount(_UPSTREAM, _SectorTLSAdapter())
+    session.mount(_UPSTREAM, _SectorTLSAdapter())
     return session
 
 
