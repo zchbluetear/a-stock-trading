@@ -1,9 +1,14 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import StrategyRefreshButton from '../components/StrategyRefreshButton';
+import BottomSheet from '../components/BottomSheet';
+import { useRemoval } from '../components/useRemoval';
+import { TradeDetail, TradeEntry, TradeFilters, TradeRow, TradeSummary } from '../components/MobileTrades';
 import { useMobile } from '../utils/useMobile';
 import { tone, percent } from '../components/MobileQuotes';
 import { stockAPI } from '../services/api';
-import type { TradingLog, TradeAction, TradeTag, TradingLogStatistics } from '../services/api';
+import type { TradingLog, TradeTag } from '../services/api';
+import { getDateRange, profitLabel, signedAmount, tradeStatus } from '../utils/tradingLog';
 
 const defaultBuyForm = {
   code: '', name: '', buy_time: '', buy_price: '', buy_quantity: '', buy_logic: '',
@@ -14,38 +19,12 @@ const defaultActionForm = {
   action_time: '', price: '', quantity: '', logic: '',
 };
 
-// 日期快捷选项
-const getDateRange = (key: string): { from: string; to: string } => {
-  const now = new Date();
-  // 使用本地时间格式化，避免 UTC 时区偏移问题
-  const fmt = (d: Date) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-  const today = fmt(now);
-  switch (key) {
-    case 'week': {
-      const d = new Date(now); d.setDate(d.getDate() - d.getDay() + 1);
-      return { from: fmt(d), to: today };
-    }
-    case 'month': return { from: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`, to: today };
-    case '3month': {
-      const d = new Date(now); d.setMonth(d.getMonth() - 3);
-      return { from: fmt(d), to: today };
-    }
-    case 'year': return { from: `${now.getFullYear()}-01-01`, to: today };
-    default: return { from: '', to: '' };
-  }
-};
-
 export default function TradingLogs() {
+  const { askRemoval, confirmation } = useRemoval();
+  const [filtering, setFiltering] = useState(false);
   const mobile = useMobile();
-  const [logs, setLogs] = useState<TradingLog[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['trading-logs'] });
 
   // 筛选
   const [search, setSearch] = useState('');
@@ -57,19 +36,39 @@ export default function TradingLogs() {
 
   // 手动触发搜索（按回车或失焦时）
   const handleSearchSubmit = () => {
-    setSearch(searchInput);
-    setPage(1); // 重置到第一页
+    const next = searchInput.trim();
+    if (search !== next) {
+      setSearch(next);
+      changePage(1);
+    }
   };
 
-  // 分页
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
-
-  // 统计
-  const [stats, setStats] = useState<TradingLogStatistics | null>(null);
-
-  // 标签
-  const [allTags, setAllTags] = useState<TradeTag[]>([]);
+  const filters = {
+    status: statusFilter || undefined,
+    code: search || undefined,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+    tag_id: tagFilter ?? undefined,
+  };
+  const list = useQuery({
+    queryKey: ['trading-logs', 'list', filters, page, perPage],
+    queryFn: () => stockAPI.getTradingLogs({ ...filters, page, per_page: perPage }),
+    gcTime: 0,
+  });
+  const total = list.data?.total ?? 0;
+  const statistics = useQuery({
+    queryKey: ['trading-logs', 'statistics', filters],
+    queryFn: () => stockAPI.getTradingStatistics(filters),
+    gcTime: 0,
+  });
+  const stats = statistics.isError ? undefined : statistics.data;
+  const { data: allTags = [] } = useQuery({
+    queryKey: ['trade-tags'],
+    queryFn: () => stockAPI.getTradeTags(),
+    staleTime: 0,
+  });
   const [showTagManager, setShowTagManager] = useState(false);
   const [newTagName, setNewTagName] = useState('');
   const [newTagColor, setNewTagColor] = useState('#6366f1');
@@ -82,18 +81,41 @@ export default function TradingLogs() {
 
   // 详情面板
   const [detailId, setDetailId] = useState<number | null>(null);
-  const [detailActions, setDetailActions] = useState<TradeAction[]>([]);
-  const [detailLog, setDetailLog] = useState<TradingLog | null>(null);
-  useEffect(() => {
-    if (mobile && detailId && detailLog?.id === detailId) {
-      document.getElementById('trade-detail')?.scrollIntoView({ block: 'start' });
-    }
-  }, [mobile, detailId, detailLog?.id]);
+  // 列表和详情共用同一条记录。标签请求期间叠加预期值，失败后自动恢复。
+  const tagChange = useMutation({
+    mutationFn: ({ logId, tag, remove }: { logId: number; tag: TradeTag; remove: boolean }) =>
+      remove ? stockAPI.removeLogTag(logId, tag.id) : stockAPI.addLogTag(logId, tag.id),
+    onSuccess: refresh,
+  });
+  const pending = tagChange.isPending ? tagChange.variables : undefined;
+  const logs = (list.data?.items ?? []).map(log => {
+    if (!pending || pending.logId !== log.id) return log;
+    const tags = (log.tags ?? []).filter(tag => tag.id !== pending.tag.id);
+    if (!pending.remove) tags.push(pending.tag);
+    return { ...log, tags };
+  });
+  const detailLog = logs.find(log => log.id === detailId);
+  const actions = useQuery({
+    queryKey: ['trading-logs', 'actions', detailId],
+    queryFn: () => stockAPI.getTradeActions(detailId!),
+    enabled: !!detailLog,
+    gcTime: 0,
+  });
+  const detailActions = actions.data ?? [];
+
+  function changePage(next: number) {
+    setPage(next);
+    setDetailId(null);
+  }
+
+  // 删除末条或持仓状态变化后，当前页和选中记录可能已经失效。
+  if (list.isSuccess && !list.isFetching) {
+    const lastPage = Math.max(1, Math.ceil(total / perPage));
+    if (page > lastPage) changePage(lastPage);
+    else if (detailId !== null && !detailLog) setDetailId(null);
+  }
   const [showActionForm, setShowActionForm] = useState(false);
   const [actionForm, setActionForm] = useState(defaultActionForm);
-  const [detailTags, setDetailTags] = useState<TradeTag[]>([]);
-
-  // 看板显示控制
   const [showDashboard, setShowDashboard] = useState(false);
 
   const showMsg = (ok: boolean, text: string) => {
@@ -101,97 +123,35 @@ export default function TradingLogs() {
     setTimeout(() => setSaveMsg(null), 3000);
   };
 
-  const latestRequest = useRef(0);
-  const load = useCallback(async (background = false) => {
-    const request = ++latestRequest.current;
-    if (!background) setLoading(true);
-    setError(null);
-    try {
-      const res = await stockAPI.getTradingLogs({
-        status: statusFilter || undefined,
-        code: search || undefined,
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
-        tag_id: tagFilter || undefined,
-        page,
-        per_page: perPage,
-      });
-      if (request !== latestRequest.current) return;
-      setLogs(res.items);
-      setTotal(res.total);
-    } catch (e) {
-      if (request === latestRequest.current) setError((e as Error).message);
-    } finally {
-      if (request === latestRequest.current) setLoading(false);
-    }
-  }, [statusFilter, search, dateFrom, dateTo, tagFilter, page, perPage]);
-
-  const loadStats = useCallback(async () => {
-    try {
-      const s = await stockAPI.getTradingStatistics({
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
-        tag_id: tagFilter || undefined,
-      });
-      setStats(s);
-    } catch { /* ignore */ }
-  }, [dateFrom, dateTo, tagFilter]);
-
-  const loadTags = useCallback(async () => {
-    try {
-      const tags = await stockAPI.getTradeTags();
-      setAllTags(tags);
-    } catch { /* ignore */ }
-  }, []);
-
-  useEffect(() => { load(); loadStats(); }, [load, loadStats]);
-  useEffect(() => { loadTags(); }, [loadTags]);
-
-  // 筛选条件变化时重置到第一页
-  useEffect(() => {
-    setPage(1);
-  }, [statusFilter, search, dateFrom, dateTo, tagFilter]);
-
-  // 加载详情
-  const loadDetail = useCallback(async (logId: number) => {
-    try {
-      const actions = await stockAPI.getTradeActions(logId);
-      setDetailActions(actions);
-      const log = logs.find(l => l.id === logId);
-      setDetailLog(log || null);
-      if (log) setDetailTags(log.tags || []);
-    } catch { /* ignore */ }
-  }, [logs]);
-
   const handleStartDetail = (item: TradingLog) => {
-    setDetailLog(null);
+    if (tagChange.isError) tagChange.reset();
     setDetailId(item.id);
     setIsAdding(false);
     setShowActionForm(false);
     setActionForm(defaultActionForm);
-    loadDetail(item.id);
   };
 
   // 新增买入
-  const handleAdd = async () => {
-    if (!buyForm.code.trim()) { showMsg(false, '股票代码不能为空'); return; }
-    if (!buyForm.buy_time) { showMsg(false, '买入时间不能为空'); return; }
-    if (!buyForm.buy_price) { showMsg(false, '买入价格不能为空'); return; }
-    if (!buyForm.buy_quantity) { showMsg(false, '买入数量不能为空'); return; }
+  const handleAdd = async (entry: typeof buyForm) => {
+    if (!entry.code.trim()) { showMsg(false, '股票代码不能为空'); return; }
+    if (!entry.buy_time) { showMsg(false, '买入时间不能为空'); return; }
+    if (!entry.buy_price) { showMsg(false, '买入价格不能为空'); return; }
+    if (!entry.buy_quantity) { showMsg(false, '买入数量不能为空'); return; }
     setSaving(true);
     try {
       await stockAPI.createTradingLog({
-        code: buyForm.code.trim(),
-        name: buyForm.name.trim() || undefined,
-        buy_time: buyForm.buy_time,
-        buy_price: parseFloat(buyForm.buy_price),
-        buy_quantity: parseInt(buyForm.buy_quantity),
-        buy_logic: buyForm.buy_logic || undefined,
+        code: entry.code.trim(),
+        name: entry.name.trim() || undefined,
+        buy_time: entry.buy_time,
+        buy_price: parseFloat(entry.buy_price),
+        buy_quantity: parseInt(entry.buy_quantity),
+        buy_logic: entry.buy_logic || undefined,
       });
       showMsg(true, '买入记录添加成功');
       setIsAdding(false);
       setBuyForm(defaultBuyForm);
-      load(); loadStats();
+      if (mobile) changePage(1);
+      await refresh();
     } catch (e) {
       showMsg(false, `添加失败: ${(e as Error).message}`);
     } finally {
@@ -200,25 +160,25 @@ export default function TradingLogs() {
   };
 
   // 追加分批买卖
-  const handleAddAction = async () => {
+  const handleAddAction = async (entry: typeof actionForm) => {
     if (detailId === null) return;
-    if (!actionForm.action_time) { showMsg(false, '时间不能为空'); return; }
-    if (!actionForm.price) { showMsg(false, '价格不能为空'); return; }
-    if (!actionForm.quantity) { showMsg(false, '数量不能为空'); return; }
+    if (!entry.action_time) { showMsg(false, '时间不能为空'); return; }
+    if (!entry.price) { showMsg(false, '价格不能为空'); return; }
+    if (!entry.quantity) { showMsg(false, '数量不能为空'); return; }
     setSaving(true);
     try {
       await stockAPI.addTradeAction(detailId, {
-        action_type: actionForm.action_type,
-        action_time: actionForm.action_time,
-        price: parseFloat(actionForm.price),
-        quantity: parseInt(actionForm.quantity),
-        logic: actionForm.logic || undefined,
+        action_type: entry.action_type,
+        action_time: entry.action_time,
+        price: parseFloat(entry.price),
+        quantity: parseInt(entry.quantity),
+        logic: entry.logic || undefined,
       });
-      showMsg(true, `${actionForm.action_type === 'buy' ? '买入' : '卖出'}操作添加成功`);
+      showMsg(true, `${entry.action_type === 'buy' ? '买入' : '卖出'}操作添加成功`);
       setShowActionForm(false);
       setActionForm(defaultActionForm);
-      loadDetail(detailId);
-      load(); loadStats();
+
+      await refresh();
     } catch (e) {
       showMsg(false, `添加失败: ${(e as Error).message}`);
     } finally {
@@ -226,32 +186,32 @@ export default function TradingLogs() {
     }
   };
 
-  // 删除 action
-  const handleDeleteAction = async (actionId: number) => {
-    if (detailId === null) return;
-    if (!window.confirm('确定删除此操作记录？')) return;
-    try {
-      await stockAPI.deleteTradeAction(detailId, actionId);
-      showMsg(true, '操作已删除');
-      loadDetail(detailId);
-      load(); loadStats();
-    } catch (e) {
-      showMsg(false, `删除失败: ${(e as Error).message}`);
-    }
+  const handleDeleteAction = (actionId: number) => {
+    const action = detailActions.find(item => item.id === actionId);
+    if (!detailLog || !action) return;
+    askRemoval({
+      title: '删除分批记录？', name: detailLog.name || detailLog.code,
+      detail: `${formatTime(action.action_time)} · ${action.action_type === 'buy' ? '买入' : '卖出'} ${action.quantity} 股`,
+      note: detailActions.length === 1 ? '这是最后一条分批记录，删除后整笔交易记录也会被删除。' : '删除后将重新计算这笔交易的持仓和盈亏。',
+      action: async () => {
+        if (!(await stockAPI.deleteTradeAction(detailLog.id, actionId)).success) throw new Error('删除失败');
+        showMsg(true, '操作已删除');
+        await refresh();
+      },
+    });
   };
 
-  // 删除交易
-  const handleDelete = async (id: number, name: string) => {
-    if (!window.confirm(`确定要删除 ${name} 的交易记录吗？`)) return;
-    try {
-      await stockAPI.deleteTradingLog(id);
+  const handleDelete = (log: TradingLog) => askRemoval({
+    title: '删除交易记录？', name: log.name || log.code,
+    detail: `${formatTime(log.buy_time)} 买入`,
+    note: '这笔交易的所有分批记录也会被删除。',
+    action: async () => {
+      if (!(await stockAPI.deleteTradingLog(log.id)).success) throw new Error('删除失败');
       showMsg(true, '删除成功');
-      if (detailId === id) setDetailId(null);
-      load(); loadStats();
-    } catch (e) {
-      showMsg(false, `删除失败: ${(e as Error).message}`);
-    }
-  };
+      if (detailId === log.id) setDetailId(null);
+      await refresh();
+    },
+  });
 
   // 标签操作
   const handleCreateTag = async () => {
@@ -259,28 +219,24 @@ export default function TradingLogs() {
     try {
       await stockAPI.createTradeTag({ name: newTagName.trim(), color: newTagColor });
       setNewTagName('');
-      loadTags();
+      await queryClient.invalidateQueries({ queryKey: ['trade-tags'] });
     } catch (e) {
       showMsg(false, `创建标签失败: ${(e as Error).message}`);
     }
   };
 
-  const handleDeleteTag = async (id: number) => {
-    try {
-      await stockAPI.deleteTradeTag(id);
-      if (tagFilter === id) setTagFilter(null);
-      loadTags(); load();
-    } catch { /* ignore */ }
-  };
-
-  const handleToggleLogTag = async (logId: number, tagId: number, has: boolean) => {
-    try {
-      if (has) await stockAPI.removeLogTag(logId, tagId);
-      else await stockAPI.addLogTag(logId, tagId);
-      load();
-      if (detailId === logId) loadDetail(logId);
-    } catch { /* ignore */ }
-  };
+  const handleDeleteTag = (tag: TradeTag) => askRemoval({
+    title: '删除交易标签？', name: tag.name,
+    note: '此标签会从所有关联的交易记录中移除，交易记录会保留。',
+    action: async () => {
+      if (!(await stockAPI.deleteTradeTag(tag.id)).success) throw new Error('删除失败');
+      if (tagFilter === tag.id) {
+        setTagFilter(null);
+        changePage(1);
+      }
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ['trade-tags'] }), refresh()]);
+    },
+  });
 
   const handleCancel = () => {
     setIsAdding(false);
@@ -289,7 +245,7 @@ export default function TradingLogs() {
 
   const handleDateQuick = (key: string) => {
     const { from, to } = getDateRange(key);
-    setDateFrom(from);
+    setDateFrom(from); changePage(1);
     setDateTo(to);
   };
 
@@ -303,7 +259,7 @@ export default function TradingLogs() {
     return n.toFixed(decimals);
   };
 
-  if (loading) {
+  if (list.isPending) {
     return (
       <div className="flex items-center justify-center py-20 text-gray-500 dark:text-gray-400">
         <svg className="animate-spin h-6 w-6 mr-3" viewBox="0 0 24 24" fill="none">
@@ -315,18 +271,107 @@ export default function TradingLogs() {
     );
   }
 
-  if (error) {
+  if (list.isError) {
     return (
       <div className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 p-4 sm:p-6">
         <p className="font-semibold text-red-700 dark:text-red-400 mb-1">加载失败</p>
-        <p className="text-sm text-red-600 dark:text-red-300">{error}</p>
-        <button onClick={() => load()} className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700">重试</button>
+        <p className="text-sm text-red-600 dark:text-red-300">{list.error.message}</p>
+        <button onClick={() => refresh()} className="mt-4 px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700">重试</button>
       </div>
     );
   }
 
+  if (mobile) {
+    const filterCount = Number(Boolean(dateFrom || dateTo)) + Number(Boolean(tagFilter));
+    const pages = Math.ceil(total / perPage);
+    const busy = saving || tagChange.isPending;
+    const feedback = saveMsg && <p className="tr-feedback" role={saveMsg.ok ? 'status' : 'alert'}>{saveMsg.text}</p>;
+    const closeAction = () => setShowActionForm(false);
+    return <div className="m-stack tr-page">
+      {confirmation}
+      <div className="m-between tr-tools">
+        <span className="m-sub" role="status">共 {total} 笔</span>
+        <button className="m-link" aria-expanded={showDashboard} onClick={() => setShowDashboard(!showDashboard)}>
+          统计看板
+          <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" strokeWidth="1.6" fill="none" aria-hidden="true">
+            <path d={showDashboard ? 'm5 12 5-5 5 5' : 'm5 8 5 5 5-5'} />
+          </svg>
+        </button>
+        <button className="m-action" aria-haspopup="dialog" aria-label="新增买入" onClick={() => { setSaveMsg(null); setIsAdding(true); }}>＋ 新增</button>
+      </div>
+      {showDashboard && (stats ? <TradeSummary stats={stats} /> : statistics.isError
+        ? <button className="m-link" onClick={() => statistics.refetch()}>统计加载失败，点击重试</button>
+        : <p className="m-empty">正在加载统计…</p>)}
+      <div className="tr-search">
+        <form role="search" onSubmit={e => { e.preventDefault(); handleSearchSubmit(); }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" /></svg>
+          <input aria-label="搜索代码或名称" type="search" enterKeyHint="search" placeholder="搜索代码 / 名称"
+            value={searchInput} onChange={e => { setSearchInput(e.target.value); if (!e.target.value) { setSearch(''); changePage(1); } }}
+            onBlur={handleSearchSubmit} />
+        </form>
+        <button aria-haspopup="dialog" className={filterCount ? 'm-action' : ''} onClick={() => setFiltering(true)}>
+          <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" fill="none" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4" /></svg>
+          筛选{filterCount > 0 && ' ' + filterCount}
+        </button>
+        <StrategyRefreshButton compact onRefresh={refresh} disabled={busy} />
+      </div>
+      <section className="m-card tr-records" aria-label="交易记录">
+        <div className="m-segments" role="group" aria-label="持仓状态">
+          {[['', '全部'], ['open', '持仓中'], ['closed', '已清仓']].map(([key, label]) =>
+            <button key={key} aria-pressed={statusFilter === key} onClick={() => { setStatusFilter(key); changePage(1); }}>{label}</button>)}
+        </div>
+        {!logs.length && <p className="m-empty">{search || filterCount || statusFilter ? '没有符合条件的交易记录' : '暂无交易记录'}</p>}
+        {logs.map(log => <TradeRow key={log.id} log={log} open={() => { setSaveMsg(null); handleStartDetail(log); }} />)}
+        {total > 0 && <nav className="tr-pages" aria-label="交易记录分页">
+          <select aria-label="每页条数" value={perPage} onChange={e => { setPerPage(Number(e.target.value)); changePage(1); }}>
+            {[5, 10, 20].map(n => <option value={n} key={n}>{n}条/页</option>)}
+          </select>
+          <button aria-label="上一页" disabled={page <= 1} onClick={() => changePage(page - 1)}>‹</button>
+          <span>{page} / {pages}</span>
+          <button aria-label="下一页" disabled={page >= pages} onClick={() => changePage(page + 1)}>›</button>
+        </nav>}
+      </section>
+      {!isAdding && !detailLog && !filtering && feedback}
+      {filtering && <TradeFilters current={{ from: dateFrom, to: dateTo, tag: tagFilter }} tags={allTags}
+        onClose={() => setFiltering(false)} onManage={() => { setSaveMsg(null); setShowTagManager(true); }}
+        onApply={({ from, to, tag }) => {
+          setDateFrom(from); setDateTo(to); setTagFilter(tag); changePage(1); setFiltering(false);
+        }} />}
+      {showTagManager && <BottomSheet className="tr-sheet" title="标签管理" onClose={() => setShowTagManager(false)}>
+        <form className="tr-tag-form" onSubmit={e => { e.preventDefault(); void handleCreateTag(); }}>
+          <input placeholder="标签名称" aria-label="标签名称" value={newTagName} maxLength={10} onChange={e => setNewTagName(e.target.value)} />
+          <input type="color" aria-label="标签颜色" value={newTagColor} onChange={e => setNewTagColor(e.target.value)} />
+          <button className="m-primary" disabled={!newTagName.trim()}>添加</button>
+        </form>
+        {feedback}
+        {allTags.map(tag => <div className="tr-tag-item" key={tag.id}>
+          <span style={{ background: tag.color }} />{tag.name}
+          <button className="m-link" disabled={busy} aria-label={'删除标签' + tag.name}
+            onClick={() => handleDeleteTag(tag)}>删除</button>
+        </div>)}
+      </BottomSheet>}
+      {isAdding && <TradeEntry side="buy" saving={saving} onClose={handleCancel}
+        submit={entry => handleAdd({ code: entry.code, name: entry.name, buy_time: entry.time,
+          buy_price: entry.price, buy_quantity: entry.quantity, buy_logic: entry.logic })}>{feedback}</TradeEntry>}
+      {detailLog && <TradeDetail log={detailLog} actions={detailActions} tags={allTags} busy={busy}
+        timelineState={actions.isError ? <button className="m-link" onClick={() => actions.refetch()}>加载失败，点击重试</button>
+          : actions.isPending ? <p role="status">正在加载操作记录…</p> : null}
+        onClose={() => { setDetailId(null); setShowActionForm(false); }}
+        onAdd={side => { setSaveMsg(null); setActionForm({ ...defaultActionForm, action_type: side }); setShowActionForm(true); }}
+        onTag={(tag, remove) => tagChange.mutate({ logId: detailLog.id, tag, remove })}
+        onDelete={() => handleDelete(detailLog)} onDeleteAction={handleDeleteAction}>
+        {tagChange.isError && tagChange.variables.logId === detailLog.id && <p role="alert">标签更新失败，已恢复原状态，请重试。</p>}
+        {!showActionForm && feedback}
+      </TradeDetail>}
+      {showActionForm && detailLog?.status === 'open' && <TradeEntry log={detailLog} side={actionForm.action_type}
+        saving={saving} onClose={closeAction} submit={entry => handleAddAction({ action_type: actionForm.action_type,
+          action_time: entry.time, price: entry.price, quantity: entry.quantity, logic: entry.logic })}>{feedback}</TradeEntry>}
+    </div>;
+  }
+
   return (
     <div className="trade-page space-y-4">
+      {confirmation}
       {/* 看板控制按钮 */}
       {stats && stats.total_trades > 0 && (
         <div className="flex justify-end">
@@ -347,14 +392,21 @@ export default function TradingLogs() {
       )}
 
       {/* 统计卡片（交易看板） */}
+      {statistics.isError && (
+        <button className="m-link" onClick={() => statistics.refetch()}>统计加载失败，点击重试</button>
+      )}
       {showDashboard && stats && stats.total_trades > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {[
-            { label: '净盈亏', value: `${stats.net_profit >= 0 ? '+' : ''}${fmtNum(stats.net_profit)}`, color: stats.net_profit >= 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400' },
-            { label: '胜率', value: `${stats.win_rate}%`, sub: `${stats.win_count}盈 / ${stats.loss_count}亏`, color: stats.win_rate >= 50 ? 'text-red-600 dark:text-red-400' : 'text-gray-700 dark:text-gray-300' },
-            { label: '最大盈利', value: `+${fmtNum(stats.max_single_profit)}`, sub: stats.max_single_profit_name, color: 'text-red-600 dark:text-red-400' },
-            { label: '最大亏损', value: `${fmtNum(stats.max_single_loss)}`, sub: stats.max_single_loss_name, color: 'text-green-600 dark:text-green-400' },
-            { label: '平均持仓', value: `${stats.avg_holding_days}天`, sub: `共${stats.total_trades}笔`, color: 'text-gray-900 dark:text-white' },
+          <p className="col-span-full text-sm text-gray-500 dark:text-gray-400">
+            共{stats.total_trades}笔 · 持仓中{stats.open_trades}笔 · 已清仓{stats.closed_trades}笔
+            <span className="block text-xs">{stats.closed_trades ? '以下指标仅统计已清仓记录' : '当前筛选范围内暂无已清仓记录'}</span>
+          </p>
+          {stats.closed_trades > 0 && [
+            { label: '净盈亏', value: signedAmount(stats.net_profit), color: tone(stats.net_profit) },
+            { label: '胜率', value: `${stats.win_rate}%`, sub: `${stats.win_count}盈 / ${stats.loss_count}亏`, color: 'text-gray-900 dark:text-white' },
+            { label: '最大盈利', value: stats.win_count ? signedAmount(stats.max_single_profit) : '—', sub: stats.max_single_profit_name, color: tone(stats.max_single_profit) },
+            { label: '最大亏损', value: stats.loss_count ? signedAmount(stats.max_single_loss) : '—', sub: stats.max_single_loss_name, color: tone(stats.max_single_loss) },
+            { label: '平均持仓', value: `${stats.avg_holding_days}天`, color: 'text-gray-900 dark:text-white' },
           ].map((card, i) => (
             <div key={i} className="bg-white dark:bg-gray-800 rounded-lg shadow border border-gray-200 dark:border-gray-700 p-3">
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">{card.label}</p>
@@ -379,7 +431,7 @@ export default function TradingLogs() {
               placeholder="搜索代码 / 名称"
               className="w-full pl-9 pr-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none" />
           </div>
-          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
+          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); changePage(1); }}
             className="py-2 px-3 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none whitespace-nowrap">
             <option value="">全部</option>
             <option value="open">持仓中</option>
@@ -389,10 +441,10 @@ export default function TradingLogs() {
 
         {/* 第二组：日期筛选 + 快捷按钮 */}
         <div className="flex items-center gap-1">
-          <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
+          <input type="date" value={dateFrom} onChange={e => { setDateFrom(e.target.value); changePage(1); }}
             className="py-2 px-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none" />
           <span className="text-gray-400 text-sm">~</span>
-          <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
+          <input type="date" value={dateTo} onChange={e => { setDateTo(e.target.value); changePage(1); }}
             className="py-2 px-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none" />
         </div>
         <div className="flex gap-1">
@@ -403,7 +455,7 @@ export default function TradingLogs() {
             </button>
           ))}
           {(dateFrom || dateTo) && (
-            <button onClick={() => { setDateFrom(''); setDateTo(''); }}
+            <button onClick={() => { handleDateQuick('clear'); }}
               className="px-2 py-1 text-xs rounded bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300">
               清除日期
             </button>
@@ -412,14 +464,14 @@ export default function TradingLogs() {
 
         {/* 标签筛选 */}
         {allTags.length > 0 && (
-          <select value={tagFilter || ''} onChange={e => setTagFilter(e.target.value ? Number(e.target.value) : null)}
+          <select value={tagFilter || ''} onChange={e => { setTagFilter(e.target.value ? Number(e.target.value) : null); changePage(1); }}
             className="py-2 px-3 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none">
             <option value="">全部标签</option>
             {allTags.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         )}
 
-        <StrategyRefreshButton onRefresh={() => load(true)} />
+        <StrategyRefreshButton onRefresh={refresh} disabled={saving || tagChange.isPending} />
         {/* 桌面端：新增买入 + 标签管理同行 */}
         <div className="hidden sm:flex gap-2 whitespace-nowrap">
           <button onClick={() => { setIsAdding(!isAdding); setDetailId(null); setBuyForm(defaultBuyForm); }}
@@ -431,20 +483,6 @@ export default function TradingLogs() {
           </button>
           <button onClick={() => setShowTagManager(!showTagManager)}
             className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-purple-600 px-2 py-2 text-sm text-white hover:bg-purple-700 sm:px-3">
-            标签管理
-          </button>
-        </div>
-        {/* 手机端：垂直排列 */}
-        <div className="sm:hidden flex gap-2 flex-1">
-          <button onClick={() => { setIsAdding(!isAdding); setDetailId(null); setBuyForm(defaultBuyForm); }}
-            className="flex-1 inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-blue-600 px-2 py-2 text-sm text-white hover:bg-blue-700">
-            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            新增买入
-          </button>
-          <button onClick={() => setShowTagManager(!showTagManager)}
-            className="flex-1 inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-purple-600 px-2 py-2 text-sm text-white hover:bg-purple-700">
             标签管理
           </button>
         </div>
@@ -472,7 +510,7 @@ export default function TradingLogs() {
               <span key={t.id} className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs text-white"
                 style={{ backgroundColor: t.color }}>
                 {t.name}
-                <button onClick={() => handleDeleteTag(t.id)} className="hover:opacity-70">×</button>
+                <button aria-label={'删除标签' + t.name} disabled={tagChange.isPending} onClick={() => handleDeleteTag(t)} className="hover:opacity-70">×</button>
               </span>
             ))}
             {allTags.length === 0 && <span className="text-sm text-gray-400">暂无标签</span>}
@@ -523,7 +561,7 @@ export default function TradingLogs() {
             </div>
           </div>
           <div className="flex items-end gap-2 mt-4">
-            <button onClick={handleAdd} disabled={saving}
+            <button onClick={() => handleAdd(buyForm)} disabled={saving}
               className="px-4 py-1.5 bg-blue-600 text-white text-sm rounded hover:bg-blue-700 disabled:opacity-50">
               {saving ? '保存中' : '保存'}
             </button>
@@ -571,31 +609,31 @@ export default function TradingLogs() {
             </div>
             <div className="text-center">
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                {detailLog.status === 'closed' ? '实现盈亏' : '浮动盈亏'}
+                {profitLabel(detailLog)}
               </p>
-              <p className={`text-sm font-bold ${
-                detailLog.profit_amount != null
-                  ? detailLog.profit_amount >= 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
-                  : 'text-gray-900 dark:text-white'
-              }`}>
-                {detailLog.net_profit != null
-                  ? `${detailLog.net_profit >= 0 ? '+' : ''}${fmtNum(detailLog.net_profit)}`
-                  : detailLog.profit_amount != null
-                    ? `${detailLog.profit_amount >= 0 ? '+' : ''}${fmtNum(detailLog.profit_amount)}`
-                    : '-'}
+              <p className={`text-sm font-bold ${tone(detailLog.net_profit)}`}>
+                {signedAmount(detailLog.net_profit)}
               </p>
             </div>
           </div>
+          {detailLog.status === 'open' && (
+            <p className="m-sub">{detailLog.sell_quantity
+              ? '已实现净盈亏按已卖出部分计算，扣除累计手续费，不含剩余持仓浮盈亏。'
+              : '尚未卖出，暂无已实现盈亏。'}</p>
+          )}
 
           {/* 标签选择 */}
           {allTags.length > 0 && (
             <div className="border-t border-gray-200 dark:border-gray-700 pt-3">
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">标签</p>
+              {tagChange.isError && tagChange.variables.logId === detailId && (
+                <p role="alert" className="text-sm text-red-500">标签更新失败，已恢复原状态，请重试。</p>
+              )}
               <div className="flex flex-wrap gap-1.5">
                 {allTags.map(tag => {
-                  const has = detailTags.some(dt => dt.id === tag.id);
+                  const has = detailLog.tags?.some(dt => dt.id === tag.id) ?? false;
                   return (
-                    <button key={tag.id} onClick={() => handleToggleLogTag(detailId, tag.id, has)}
+                    <button key={tag.id} aria-pressed={has} disabled={tagChange.isPending || saving} onClick={() => tagChange.mutate({ logId: detailId, tag, remove: has })}
                       className={`px-2 py-0.5 rounded-full text-xs transition-all ${
                         has ? 'text-white shadow-sm' : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 opacity-50'
                       }`}
@@ -625,7 +663,7 @@ export default function TradingLogs() {
             </div>
 
             {/* 追加表单 */}
-            {showActionForm && (
+            {showActionForm && detailLog.status === 'open' && (
               <div className="mb-3 p-3 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700">
                 <p className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-2">
                   {actionForm.action_type === 'buy' ? '追加买入' : '追加卖出'}
@@ -658,7 +696,7 @@ export default function TradingLogs() {
                   </div>
                 </div>
                 <div className="flex gap-2 mt-2">
-                  <button onClick={handleAddAction} disabled={saving}
+                  <button onClick={() => handleAddAction(actionForm)} disabled={saving}
                     className="px-3 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700 disabled:opacity-50">
                     {saving ? '保存中' : '确认添加'}
                   </button>
@@ -672,7 +710,11 @@ export default function TradingLogs() {
 
             {/* 时间线列表 */}
             <div className="space-y-2">
-              {detailActions.length === 0 ? (
+              {actions.isError ? (
+                <button onClick={() => actions.refetch()} className="m-link">操作记录加载失败，点击重试</button>
+              ) : actions.isPending ? (
+                <p role="status">正在加载操作记录…</p>
+              ) : detailActions.length === 0 ? (
                 <p className="text-sm text-gray-400 text-center py-4">暂无操作记录</p>
               ) : detailActions.map(action => (
                 <div key={action.id} className="p-3 rounded bg-gray-50 dark:bg-gray-900 border border-gray-100 dark:border-gray-700 space-y-2">
@@ -729,30 +771,7 @@ export default function TradingLogs() {
 
       {/* 表格 */}
       <div className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow dark:border-gray-700 dark:bg-gray-800">
-        {mobile ? <div className="m-logs">
-          {!logs.length && <p className="m-empty">暂无交易记录</p>}
-          {logs.map(item => {
-            const result = item.net_profit ?? item.profit_amount;
-            return <article key={item.id}>
-              <div className="m-between">
-                <h3>{item.name || item.code} <small>{item.name && item.code}</small></h3>
-                <span className="m-sub">{item.status === 'open' ? '持仓中' : '已清仓'}</span>
-              </div>
-              <div className="m-between"><span className="m-sub">{item.net_profit != null ? '净盈亏' : '盈亏'}</span>
-                <strong className={tone(result)}>{result != null && result > 0 ? '+' : ''}{fmtNum(result)} {item.profit_percent != null && '(' + percent(item.profit_percent) + ')'}</strong>
-              </div>
-              <div className="m-between"><span className="m-sub">{formatTime(item.buy_time)} 买入</span><b>{fmtNum(item.buy_price)} × {item.buy_quantity} 股</b></div>
-              {item.sell_time && <div className="m-between"><span className="m-sub">{formatTime(item.sell_time)} 卖出</span><b>{fmtNum(item.sell_price)}</b></div>}
-              <div className="m-between m-sub"><span>持仓 {item.holding_quantity ?? item.buy_quantity} 股</span><span>手续费 {fmtNum(item.total_fee)}</span></div>
-              {item.buy_logic && <p>{item.buy_logic}</p>}
-              {!!item.tags?.length && <p className="m-sub">{item.tags.map(tag => '#' + tag.name).join('　')}</p>}
-              <div className="m-between">
-                <button className="m-link" onClick={() => handleStartDetail(item)}>详情 / 分批记录</button>
-                <button className="m-link m-del" onClick={() => handleDelete(item.id, item.name || item.code)}>删除</button>
-              </div>
-            </article>;
-          })}
-        </div> : <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="可横向滚动的数据表格">
           <table className="w-full min-w-[1100px] whitespace-nowrap divide-y divide-gray-200 text-sm dark:divide-gray-700">
             <thead className="bg-gray-50 dark:bg-gray-900">
               <tr>
@@ -766,7 +785,7 @@ export default function TradingLogs() {
                 <th className="px-4 py-3 text-left text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">卖出时间</th>
                 <th className="px-4 py-3 text-right text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">卖出价</th>
                 <th className="px-4 py-3 text-right text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">手续费</th>
-                <th className="px-4 py-3 text-right text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">净盈亏</th>
+                <th className="px-4 py-3 text-right text-sm font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">已实现净盈亏</th>
                 <th className="w-20 px-4 py-3"></th>
               </tr>
             </thead>
@@ -774,16 +793,8 @@ export default function TradingLogs() {
               {logs.length === 0 ? (
                 <tr><td colSpan={12} className="py-12 text-center text-gray-400 dark:text-gray-500">暂无交易记录</td></tr>
               ) : logs.map((item) => {
-                const profitColor = item.net_profit != null
-                  ? item.net_profit >= 0
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-green-600 dark:text-green-400'
-                  : item.profit_amount != null
-                    ? item.profit_amount >= 0
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-green-600 dark:text-green-400'
-                    : '';
-                const displayProfit = item.net_profit ?? item.profit_amount;
+                const displayProfit = item.net_profit;
+                const profitColor = tone(displayProfit);
                 return (
                   <tr key={item.id} className={`transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50 ${detailId === item.id ? 'bg-yellow-50 dark:bg-yellow-900/10' : ''}`}>
                     <td className="px-4 py-4 text-sm text-gray-900 dark:text-white">
@@ -794,7 +805,7 @@ export default function TradingLogs() {
                         ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
                         : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
                         }`}>
-                        {item.status === 'open' ? '持仓中' : '已清仓'}
+                        {tradeStatus(item)}
                       </span>
                     </td>
                     <td className="px-4 py-4 text-sm">
@@ -824,9 +835,9 @@ export default function TradingLogs() {
                     <td className={`px-4 py-4 text-right text-sm font-bold ${profitColor}`}>
                       {displayProfit != null ? (
                         <>
-                          {displayProfit >= 0 ? '+' : ''}{displayProfit.toFixed(2)}
+                          {signedAmount(displayProfit)}
                           {item.profit_percent != null && (
-                            <span className="ml-1 text-xs">({item.profit_percent >= 0 ? '+' : ''}{item.profit_percent.toFixed(2)}%)</span>
+                            <span className="ml-1 text-xs">({percent(item.profit_percent)})</span>
                           )}
                         </>
                       ) : '-'}
@@ -839,7 +850,7 @@ export default function TradingLogs() {
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                           </svg>
                         </button>
-                        <button onClick={() => handleDelete(item.id, item.name || item.code)}
+                        <button onClick={() => handleDelete(item)}
                           className="text-gray-400 hover:text-red-500 transition-colors p-1" title="删除">
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -852,43 +863,11 @@ export default function TradingLogs() {
               })}
             </tbody>
           </table>
-        </div>}
+        </div>
 
         {/* 分页控件 */}
         {total > 0 && (
           <div className="flex items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700">
-            {/* 移动端：简化版 */}
-            <div className="sm:hidden flex items-center gap-2">
-              <select
-                value={perPage}
-                onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
-                className="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-              >
-                <option value={5}>5条/页</option>
-                <option value={10}>10条/页</option>
-                <option value={20}>20条/页</option>
-              </select>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setPage(p => Math.max(1, p - 1))}
-                  disabled={page === 1}
-                  className="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
-                >
-                  ◀
-                </button>
-                <span className="px-2 py-1 text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                  {page}/{Math.ceil(total / perPage)}
-                </span>
-                <button
-                  onClick={() => setPage(p => Math.min(Math.ceil(total / perPage), p + 1))}
-                  disabled={page >= Math.ceil(total / perPage)}
-                  className="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
-                >
-                  ▶
-                </button>
-              </div>
-              <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">共{total}条</span>
-            </div>
 
             {/* 桌面端：完整版 */}
             <div className="hidden sm:flex items-center justify-between w-full">
@@ -899,7 +878,7 @@ export default function TradingLogs() {
                 {/* 每页显示数量 */}
                 <select
                   value={perPage}
-                  onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
+                  onChange={(e) => { setPerPage(Number(e.target.value)); changePage(1); }}
                   className="w-full sm:w-auto px-2 py-1 text-sm border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 >
                   <option value={5}>5条/页</option>
@@ -910,7 +889,7 @@ export default function TradingLogs() {
                 {/* 分页按钮 */}
                 <div className="flex items-center gap-1">
                 <button
-                  onClick={() => setPage(1)}
+                  onClick={() => changePage(1)}
                   disabled={page === 1}
                   className="px-2 sm:px-3 py-1 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
                 >
@@ -918,7 +897,7 @@ export default function TradingLogs() {
                   <span className="sm:hidden">首</span>
                 </button>
                 <button
-                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  onClick={() => changePage(page - 1)}
                   disabled={page === 1}
                   className="px-2 sm:px-3 py-1 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
                 >
@@ -929,7 +908,7 @@ export default function TradingLogs() {
                   {page}/{Math.ceil(total / perPage)}
                 </span>
                 <button
-                  onClick={() => setPage(p => Math.min(Math.ceil(total / perPage), p + 1))}
+                  onClick={() => changePage(page + 1)}
                   disabled={page >= Math.ceil(total / perPage)}
                   className="px-2 sm:px-3 py-1 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
                 >
@@ -937,7 +916,7 @@ export default function TradingLogs() {
                   <span className="sm:hidden">▶</span>
                 </button>
                 <button
-                  onClick={() => setPage(Math.ceil(total / perPage))}
+                  onClick={() => changePage(Math.ceil(total / perPage))}
                   disabled={page >= Math.ceil(total / perPage)}
                   className="px-2 sm:px-3 py-1 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300"
                 >

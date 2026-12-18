@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { stockAPI } from '../services/api';
 import type { DebateJobStatus, DebateStep, StockComprehensive, StockRealtime } from '../services/api';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { useRemoval } from '../components/useRemoval';
 
 export default function AIDebate() {
+  const { askRemoval, confirmation } = useRemoval();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const codeFromQuery = searchParams.get('code') || '';
@@ -19,7 +21,7 @@ export default function AIDebate() {
     modeLabel?: string;
   };
   const [jobId, setJobId] = useState(jobIdFromQuery);
-  const [starting, setStarting] = useState(false);
+  const starting = useRef(false);
 
   const { data, isLoading, isError, error } = useQuery<DebateJobStatus>({
     queryKey: ['ai-debate-status', jobId],
@@ -36,12 +38,12 @@ export default function AIDebate() {
   const effectiveDebateRounds = data?.debate_rounds || state.debateRounds || parseInt(searchParams.get('dr') || '3', 10);
   
   const code = state.code || codeFromQuery || data?.code || '';
-  const agentIds = state.agentIds || data?.agent_ids || [];
+  const agentIds = useMemo(() => state.agentIds || data?.agent_ids || [], [state.agentIds, data?.agent_ids]);
   const modeLabel = state.modeLabel || '自定义模式';
 
   useEffect(() => {
-    if (!jobId && code && agentIds.length >= 2 && !starting) {
-      setStarting(true);
+    if (!jobId && code && agentIds.length >= 2 && !starting.current) {
+      starting.current = true;
       stockAPI
         .startDebateJob(code, agentIds, effectiveAnalysisRounds, effectiveDebateRounds)
         .then((res) => {
@@ -51,13 +53,13 @@ export default function AIDebate() {
         .catch((err) => {
           console.error('启动辩论失败:', err);
         })
-        .finally(() => setStarting(false));
+        .finally(() => { starting.current = false; });
     }
-  }, [jobId, code, agentIds, starting, setSearchParams, effectiveAnalysisRounds, effectiveDebateRounds]);
+  }, [jobId, code, agentIds, setSearchParams, effectiveAnalysisRounds, effectiveDebateRounds]);
 
   const steps = useMemo(() => data?.steps || [], [data]);
   const reportMd = data?.report_md || '';
-  const status = data?.status || (starting ? 'queued' : 'queued');
+  const status = data?.status || 'queued';
 
   const groupedSteps = useMemo(() => {
     const map = new Map<number, { agent_id: number; agent_name: string; items: DebateStep[] }>();
@@ -93,16 +95,6 @@ export default function AIDebate() {
     window.URL.revokeObjectURL(url);
   };
 
-  if (!code && !jobId) {
-    return (
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 sm:p-6">
-        <div className="text-center text-gray-500">
-          缺少股票代码或任务ID，请从AI分析入口进入。
-        </div>
-      </div>
-    );
-  }
-
   const displayCode = code || data?.code || '';
   const displayName = data?.name || displayCode;
   const isMultiSelect = (data?.meta?.mode === 'multi_select') || displayCode.includes(',');
@@ -127,6 +119,16 @@ export default function AIDebate() {
     enabled: !!effectiveCode,
   });
 
+  if (!code && !jobId) {
+    return (
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 sm:p-6">
+        <div className="text-center text-gray-500">
+          缺少股票代码或任务ID，请从AI分析入口进入。
+        </div>
+      </div>
+    );
+  }
+
   const formatNumber = (value?: number, digits: number = 2) => {
     if (value == null || Number.isNaN(value)) return '--';
     return Number(value).toFixed(digits);
@@ -137,14 +139,21 @@ export default function AIDebate() {
     await stockAPI.stopDebateJob(jobId);
   };
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!jobId) return;
-    await stockAPI.deleteDebateJob(jobId);
-    window.location.href = '/';
+    askRemoval({
+      title: '删除 AI 分析任务？', name: displayName || jobId,
+      detail: data?.created_at ? new Date(data.created_at).toLocaleString('zh-CN') : displayCode,
+      action: async () => {
+        if (!await stockAPI.deleteDebateJob(jobId)) throw new Error('删除失败');
+        window.location.href = '/';
+      },
+    });
   };
 
   return (
     <div className="ai-debate space-y-6">
+      {confirmation}
       <style>
         {`
           @keyframes indeterminate {

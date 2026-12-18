@@ -3,8 +3,10 @@ import { stockAPI, type DebateJobStatus } from '../services/api';
 import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import LoadingSpinner from '../components/LoadingSpinner';
+import { useRemoval } from '../components/useRemoval';
 
 export default function Tasks() {
+  const { askRemoval, confirmation } = useRemoval();
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [search, setSearch] = useState<string>('');
   const navigate = useNavigate();
@@ -45,16 +47,14 @@ export default function Tasks() {
     }
   };
 
-  const handleDeleteJob = async (jobId: string) => {
-    if (!confirm('确定要删除这个任务吗？')) return;
-    try {
-      await stockAPI.deleteDebateJob(jobId);
-      refetch();
-    } catch (error) {
-      console.error('删除任务失败:', error);
-      alert('删除任务失败');
-    }
-  };
+  const handleDeleteJob = (job: DebateJobStatus) => askRemoval({
+    title: '删除 AI 分析任务？', name: job.name || job.code,
+    detail: new Date(job.created_at).toLocaleString('zh-CN'),
+    action: async () => {
+      if (!await stockAPI.deleteDebateJob(job.job_id)) throw new Error('删除失败');
+      await refetch();
+    },
+  });
 
   const handleViewJob = (jobId: string, code?: string) => {
     const params = new URLSearchParams();
@@ -99,6 +99,7 @@ export default function Tasks() {
 
   return (
     <div className="min-w-0">
+      {confirmation}
       <div className="sm:flex sm:items-center">
         <div className="sm:flex-auto">
         </div>
@@ -222,7 +223,7 @@ export default function Tasks() {
                     )}
                     {(job.status === 'completed' || job.status === 'failed' || job.status === 'canceled') && (
                       <button
-                        onClick={() => handleDeleteJob(job.job_id)}
+                        onClick={() => handleDeleteJob(job)}
                         className="px-3 py-1 text-sm bg-red-600 text-white rounded hover:bg-red-700 transition-colors"
                       >
                         删除

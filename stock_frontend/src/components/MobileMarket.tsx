@@ -4,6 +4,7 @@ import { stockAPI } from '../services/api';
 import SentimentPanel from './SentimentPanel';
 import { Intraday, money, percent, price, QuoteSheet, Sparkline, tone, useQuote } from './MobileQuotes';
 import MobileWatchlist from './MobileWatchlist';
+import HotSectors from './HotSectors';
 import { Arrow } from './MobileNavigation';
 import BottomSheet from './BottomSheet';
 
@@ -74,6 +75,7 @@ export default function MobileMarket() {
       {indices.some(i => i.query.isError) && <div className="m-stamp" role="status">部分行情更新失败</div>}
     </section>
     <MoodCard />
+    <HotSectors />
     <MobileWatchlist preview />
     {selected && <QuoteSheet title={selected.title} code={selected.code} quote={selected.query.data} close={() => setOpen(null)} />}
   </div>;

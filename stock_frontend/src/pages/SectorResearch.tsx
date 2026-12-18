@@ -1,11 +1,9 @@
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { getSectorResearch } from '../services/sectorResearch';
-import type { SectorRow, SectorSource } from '../services/sectorResearch';
+import type { SectorRow } from '../services/sectorResearch';
+import { useMobile } from '../utils/useMobile';
+import MobileSectors from '../components/MobileSectors';
+import { useSectorBoard, type Filter, type Sort } from './useSectorBoard';
 import './SectorResearch.css';
 
-type Filter = 'today' | 'persistent' | 'all';
-type Sort = 'rank' | 'appearances' | 'change';
 const filters: { value: Filter; label: string }[] = [
   { value: 'today', label: '当日上榜' }, { value: 'persistent', label: '持续活跃' },
 ];
@@ -23,31 +21,13 @@ function MiniHistory({ row }: { row: SectorRow }) {
   </div>;
 }
 export default function SectorResearch() {
-  const [source, setSource] = useState<SectorSource>('kaipan');
-  const [window, setWindow] = useState(5);
-  const [date, setDate] = useState('');
-  const [filter, setFilter] = useState<Filter>('today');
-  const [sort, setSort] = useState<Sort>('rank');
-  const [search, setSearch] = useState('');
-  const { data, error, isPending, refetch } = useQuery({
-    queryKey: ['sector-research', source, window, date],
-    queryFn: ({ signal }) => getSectorResearch(source, window, date, signal),
-    staleTime: 180000, refetchInterval: 300000, retry: 1,
-  });
-  const rows = useMemo(() => {
-    const result = (data?.rows || []).filter(r => {
-      if (search && !`${r.name}${r.code}`.toLowerCase().includes(search.toLowerCase().trim())) return false;
-      if (filter === 'today') return r.rank !== null;
-      if (filter === 'persistent') return r.streak >= 3;
-      return true;
-    });
-    return result.sort((a, b) => sort === 'appearances' ? b.appearances - a.appearances || (a.rank ?? 99) - (b.rank ?? 99)
-      : sort === 'change' ? (b.rank_change ?? -99) - (a.rank_change ?? -99) || (a.rank ?? 99) - (b.rank ?? 99)
-      : (a.rank ?? 99) - (b.rank ?? 99) || b.appearances - a.appearances);
-  }, [data, search, filter, sort]);
-  const heatRows = [...(data?.rows || [])].sort((a, b) => b.appearances - a.appearances || (a.best_rank ?? 99) - (b.best_rank ?? 99)).slice(0, 12);
-  const activeDateIndex = data?.dates.indexOf(data.date) ?? -1;
-  const switchSource = (next: SectorSource) => { setSource(next); setDate(''); };
+  const board = useSectorBoard();
+  const mobile = useMobile();
+  if (mobile) return <MobileSectors board={board} />;
+  const {
+    query: { data, error, isPending, refetch }, source, switchSource, window, setWindow, date, setDate,
+    activeDateIndex, filter, setFilter, sort, setSort, search, setSearch, rows, heatRows,
+  } = board;
   return <div className="sector-research">
     <section className="sr-toolbar" aria-label="研究条件">
       <div className="sr-source" role="group" aria-label="数据来源">

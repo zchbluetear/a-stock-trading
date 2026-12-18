@@ -4,6 +4,8 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 import math
 import re
+import ssl
+import sys
 import threading
 import time
 from zoneinfo import ZoneInfo
@@ -13,8 +15,31 @@ from flask import jsonify, request
 
 TZ = ZoneInfo('Asia/Shanghai')
 SOURCES = {'kaipan': ('开盘啦', 'score'), 'ths': ('同花顺', 'pct')}
+_UPSTREAM = 'https://duanxianxia.com/'
 _cache = {}
 _lock = threading.Lock()
+
+
+class _SectorTLSAdapter(requests.adapters.HTTPAdapter):
+    """Use Windows chain building for this upstream, including proxied connections."""
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host, options = super().build_connection_pool_key_attributes(request, verify, cert)
+        # Respect an explicit CA bundle (including REQUESTS_CA_BUNDLE).
+        if verify is True:
+            if sys.version_info >= (3, 10):
+                import truststore
+                options['ssl_context'] = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            else:
+                options['ssl_context'] = ssl.create_default_context()
+        return host, options
+
+
+def _sector_session():
+    session = requests.Session()
+    if sys.platform == 'win32':
+        session.mount(_UPSTREAM, _SectorTLSAdapter())
+    return session
 
 
 class _Table(HTMLParser):
@@ -96,13 +121,14 @@ def fetch_snapshots(source):
         cached = _cache.get(source)
         if cached and time.monotonic() - cached[0] < 180:
             return deepcopy(cached[1])
-    response = requests.post('https://duanxianxia.com/api/getPlateRotatData',
-        data={'from': source, 'days': 50}, timeout=(5, 20), headers={
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
-            'Accept': 'application/json, text/javascript, */*; q=0.01',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-            'Referer': 'https://duanxianxia.com/web/main',
-            'Origin': 'https://duanxianxia.com', 'X-Requested-With': 'XMLHttpRequest'})
+    with _sector_session() as session:
+        response = session.post(_UPSTREAM + 'api/getPlateRotatData',
+            data={'from': source, 'days': 50}, timeout=(5, 20), allow_redirects=False, headers={
+                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+                'Accept': 'application/json, text/javascript, */*; q=0.01',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'Referer': _UPSTREAM + 'web/main',
+                'Origin': _UPSTREAM.rstrip('/'), 'X-Requested-With': 'XMLHttpRequest'})
     response.raise_for_status()
     result = {'snapshots': parse_snapshots(response.json(), source),
               'fetched_at': datetime.now(TZ).isoformat()}

@@ -313,11 +313,8 @@ def create_trading_log(db: Session, code: str, name: str, buy_time: datetime,
     db.refresh(log)
     return log
 
-def get_trading_logs(db: Session, status: str = None, code: str = None,
-                     date_from: str = None, date_to: str = None,
-                     tag_id: int = None,
-                     page: int = 1, per_page: int = 50):
-    """分页查询交易日志"""
+def _filtered_trading_logs(db: Session, status, code, date_from, date_to, tag_id):
+    """列表与看板共用筛选条件，分页只应用于列表。"""
     query = db.query(TradingLog)
     if status:
         query = query.filter(TradingLog.status == status)
@@ -333,14 +330,20 @@ def get_trading_logs(db: Session, status: str = None, code: str = None,
     if date_from:
         query = query.filter(TradingLog.buy_time >= datetime.strptime(date_from, '%Y-%m-%d'))
     if date_to:
-        dt_to = datetime.strptime(date_to, '%Y-%m-%d').replace(hour=23, minute=59, second=59)
-        query = query.filter(TradingLog.buy_time <= dt_to)
+        dt_to = datetime.strptime(date_to, '%Y-%m-%d') + timedelta(days=1)
+        query = query.filter(TradingLog.buy_time < dt_to)
     if tag_id:
-        log_ids = [lt.log_id for lt in db.query(TradingLogTag).filter(TradingLogTag.tag_id == tag_id).all()]
-        if log_ids:
-            query = query.filter(TradingLog.id.in_(log_ids))
-        else:
-            return [], 0
+        log_ids = db.query(TradingLogTag.log_id).filter(TradingLogTag.tag_id == tag_id)
+        query = query.filter(TradingLog.id.in_(log_ids))
+    return query
+
+
+def get_trading_logs(db: Session, status: str = None, code: str = None,
+                     date_from: str = None, date_to: str = None,
+                     tag_id: int = None,
+                     page: int = 1, per_page: int = 50):
+    """分页查询交易日志"""
+    query = _filtered_trading_logs(db, status, code, date_from, date_to, tag_id)
     total = query.count()
     items = query.order_by(TradingLog.updated_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
     return items, total
@@ -566,23 +569,21 @@ def get_log_tags(db: Session, log_id: int):
         return []
     return db.query(TradeTag).filter(TradeTag.id.in_(tag_ids)).all()
 
+def trading_log_profit(log):
+    """按卖出数量计算盈亏，金额与收益率均扣除该笔记录累计手续费。"""
+    if log.sell_price is None or not log.sell_quantity:
+        return None, None, None
+    cost = log.buy_price * log.sell_quantity
+    gross = round((log.sell_price - log.buy_price) * log.sell_quantity, 2)
+    net = round(gross - (log.total_fee or 0), 2)
+    rate = round(net / cost * 100, 2) if cost > 0 else None
+    return gross, net, rate
+
+
 def get_trading_log_statistics(db: Session, date_from: str = None, date_to: str = None,
-                                tag_id: int = None):
+                                tag_id: int = None, status: str = None, code: str = None):
     """计算交易日志统计指标"""
-    query = db.query(TradingLog)
-    if date_from:
-        query = query.filter(TradingLog.buy_time >= datetime.strptime(date_from, '%Y-%m-%d'))
-    if date_to:
-        dt_to = datetime.strptime(date_to, '%Y-%m-%d').replace(hour=23, minute=59, second=59)
-        query = query.filter(TradingLog.buy_time <= dt_to)
-    if tag_id:
-        log_ids = [lt.log_id for lt in db.query(TradingLogTag).filter(TradingLogTag.tag_id == tag_id).all()]
-        if log_ids:
-            query = query.filter(TradingLog.id.in_(log_ids))
-        else:
-            return _empty_stats()
-    
-    logs = query.all()
+    logs = _filtered_trading_logs(db, status, code, date_from, date_to, tag_id).all()
     
     if not logs:
         return _empty_stats()
@@ -596,9 +597,8 @@ def get_trading_log_statistics(db: Session, date_from: str = None, date_to: str 
     profits = []
     holding_days_list = []
     for l in logs:
-        if l.status == 'closed' and l.sell_price is not None and l.sell_quantity is not None:
-            gross = round((l.sell_price - l.buy_price) * l.sell_quantity, 2)
-            net = round(gross - (l.total_fee or 0), 2)
+        if l.status == 'closed' and l.sell_price is not None and l.sell_quantity:
+            gross, net, _ = trading_log_profit(l)
             profits.append({'gross': gross, 'net': net, 'name': l.name or l.code})
             if l.buy_time and l.sell_time:
                 days = (l.sell_time - l.buy_time).days

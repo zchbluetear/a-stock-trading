@@ -40,12 +40,9 @@ export const useWatchlistStore = create<WatchlistState>((set, get) => ({
   },
 
   removeStock: async (code: string) => {
-    try {
-      await stockAPI.removeWatchlist(code);
-      await get().fetchWatchlist();
-    } catch (error) {
-      set({ error: (error as Error).message });
-    }
+    if (!await stockAPI.removeWatchlist(code)) throw new Error('移出自选失败');
+    set(state => ({ items: state.items.filter(item => item.code !== code), error: null }));
+    await get().fetchWatchlist();
   },
 
   updateOrder: async (orders: Array<{ code: string; sort_order: number }>) => {

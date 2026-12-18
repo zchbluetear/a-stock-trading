@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { stockAPI } from './api';
 
 export type SectorSource = 'kaipan' | 'ths';
@@ -13,6 +14,19 @@ export interface SectorResearchData {
   complete_count: number; previous_date: string | null; complete: boolean; comparison_available: boolean;
   fetched_at: string; latest_is_today: boolean; rows: SectorRow[];
 }
+export function byAppearances(a: SectorRow, b: SectorRow) {
+  return b.appearances - a.appearances || (a.rank ?? 99) - (b.rank ?? 99);
+}
+
+export function useSectorResearch(source: SectorSource, window: number, date = '', enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: ['sector-research', source, window, date],
+    queryFn: ({ signal }) => getSectorResearch(source, window, date, signal),
+    staleTime: 180000, refetchInterval: 300000, retry: 1,
+  });
+}
+
 export async function getSectorResearch(source: SectorSource, window: number, date: string, signal?: AbortSignal): Promise<SectorResearchData> {
   const params = new URLSearchParams({ source, window: String(window) });
   if (date) params.set('date', date);

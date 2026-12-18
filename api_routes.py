@@ -32,7 +32,7 @@ from db import (
     create_trading_log, get_trading_logs, get_trading_log, update_trading_log, delete_trading_log,
     create_trade_action, get_trade_actions, delete_trade_action, recalculate_log_summary,
     create_trade_tag, get_trade_tags, delete_trade_tag,
-    add_log_tag, remove_log_tag, get_log_tags, get_trading_log_statistics,
+    add_log_tag, remove_log_tag, get_log_tags, get_trading_log_statistics, trading_log_profit,
     get_journal, upsert_journal, list_journals, delete_journal
 )
 from ai_service import AIService
@@ -3700,13 +3700,7 @@ def register_routes(app):
                                             tag_id=tag_id, page=page, per_page=per_page)
             result = []
             for item in items:
-                profit_amount = None
-                profit_percent = None
-                net_profit = None
-                if item.sell_price is not None and item.sell_quantity is not None:
-                    profit_amount = round((item.sell_price - item.buy_price) * item.sell_quantity, 2)
-                    profit_percent = round((item.sell_price - item.buy_price) / item.buy_price * 100, 2) if item.buy_price else 0
-                    net_profit = round(profit_amount - (item.total_fee or 0), 2)
+                profit_amount, net_profit, profit_percent = trading_log_profit(item)
                 # 获取标签
                 tags = get_log_tags(db, item.id)
                 result.append({
@@ -3823,7 +3817,10 @@ def register_routes(app):
             date_from = request.args.get('date_from')
             date_to = request.args.get('date_to')
             tag_id = request.args.get('tag_id', type=int)
-            stats = get_trading_log_statistics(db, date_from=date_from, date_to=date_to, tag_id=tag_id)
+            stats = get_trading_log_statistics(
+                db, date_from=date_from, date_to=date_to, tag_id=tag_id,
+                status=request.args.get('status'), code=request.args.get('code'),
+            )
             return jsonify(stats)
         finally:
             db.close()

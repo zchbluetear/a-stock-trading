@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { stockAPI, JOURNAL_MAX_LEN } from '../services/api';
-import type { Journal, JournalType } from '../services/api';
+import BottomSheet from '../components/BottomSheet';
+import { useMobile } from '../utils/useMobile';
+import '../components/MobileTrades.css';
+import type { JournalType } from '../services/api';
+import { useRemoval } from '../components/useRemoval';
 
 interface JournalPageProps {
   type: JournalType;
@@ -46,78 +50,16 @@ const inputClass =
   'text-gray-900 outline-none focus:ring-2 focus:ring-blue-500 ' +
   'dark:border-gray-600 dark:bg-gray-700 dark:text-white';
 
-interface EditorProps {
-  type: JournalType;
-  date: string;
-  initialContent: string;
-  initialSavedAt: string | null;
-  placeholder: string;
-  onSaved: (saved: Journal) => void;
-  onError: (message: string) => void;
-}
-
-/** 编辑器按 date 作为 key 重挂载，因此无需 effect 同步外部数据到本地 state */
-function JournalEditor({
-  type, date, initialContent, initialSavedAt, placeholder, onSaved, onError,
-}: EditorProps) {
-  const [content, setContent] = useState(initialContent);
-  const [savedAt, setSavedAt] = useState(initialSavedAt);
-
-  const save = useMutation({
-    mutationFn: () => stockAPI.saveJournal(type, date, content),
-    onSuccess: (data) => {
-      setSavedAt(data.updated_at ?? null);
-      onSaved(data);
-    },
-    onError: (e: Error) => onError(e.message),
-  });
-
-  const remaining = JOURNAL_MAX_LEN - content.length;
-
-  return (
-    <>
-      <textarea
-        value={content}
-        onChange={(e) => setContent(e.target.value)}
-        maxLength={JOURNAL_MAX_LEN}
-        rows={10}
-        placeholder={placeholder}
-        aria-label="内容"
-        className="w-full min-w-0 max-w-full resize-y rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm leading-relaxed text-gray-900 outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
-        style={{ font: 'inherit' }}
-      />
-      <div className="mt-1 flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-sm text-gray-400 dark:text-gray-500">
-          {savedAt ? `上次保存 ${savedAt}` : content ? '尚未保存' : '这一天还没有记录'}
-        </span>
-        <span
-          className={`shrink-0 text-sm ${remaining <= 50
-            ? 'text-red-600 dark:text-red-400'
-            : 'text-gray-500 dark:text-gray-400'
-            }`}
-        >
-          {content.length}/{JOURNAL_MAX_LEN}
-        </span>
-      </div>
-      <button
-        onClick={() => save.mutate()}
-        disabled={save.isPending}
-        className="mt-3 flex min-h-11 w-full items-center justify-center rounded-lg bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-      >
-        {save.isPending ? '保存中...' : '保存'}
-      </button>
-    </>
-  );
-}
-
 export default function JournalPage({ type, title, placeholder, hint }: JournalPageProps) {
+  const mobile = useMobile();
+  const { askRemoval, confirmation } = useRemoval();
   const [editing, setEditing] = useState(false);
   const [date, setDate] = useState(todayStr());
   // 当前撑开查看全文的记录 id，null 表示全部收起
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  // 删除当前正在查看的记录时自增，强制编辑器重挂载清空
-  const [editorEpoch, setEditorEpoch] = useState(0);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // 按日期暂存本次页面内的输入，误滑关闭后重新打开可继续填写。
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState('');
   const queryClient = useQueryClient();
 
   const { data: journal, isLoading, isError, refetch } = useQuery({
@@ -144,35 +86,112 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
   const historyItems = history?.pages.flatMap((p) => p.items) ?? [];
   const historyTotal = history?.pages[0]?.total ?? 0;
 
-  const flash = (ok: boolean, text: string) => {
-    setMsg({ ok, text });
-    setTimeout(() => setMsg(null), ok ? 2500 : 4000);
+  const flash = (text: string) => {
+    setMsg(text);
+    setTimeout(() => setMsg(''), 2500);
+  };
+
+  const clearDraft = (day: string) => setDrafts(prev => {
+    const next = { ...prev };
+    delete next[day];
+    return next;
+  });
+
+  const content = drafts[date] ?? journal?.content ?? '';
+  const save = useMutation({
+    mutationFn: () => stockAPI.saveJournal(type, date, content),
+    onSuccess: saved => {
+      queryClient.setQueryData(['journal', type, date], { ...saved, exists: true });
+      queryClient.invalidateQueries({ queryKey: ['journals', type] });
+      clearDraft(date);
+      setEditing(false);
+      flash('已保存');
+    },
+  });
+  const openEditor = (day: string) => {
+    save.reset();
+    setDate(day);
+    setEditing(true);
   };
 
   const remove = useMutation({
-    mutationFn: (id: number) => stockAPI.deleteJournal(id),
-    onSuccess: (_d, id) => {
-      flash(true, '已删除');
-      queryClient.invalidateQueries({ queryKey: ['journals', type] });
-      if (journal?.id === id) {
-        // 删的是当前正在看的这一天：把缓存置回空草稿并让编辑器重挂载
-        queryClient.setQueryData(['journal', type, date], {
-          journal_type: type, date, content: '', exists: false,
-        });
-        setEditorEpoch((e) => e + 1);
-      }
+    mutationFn: async ({ id }: { id: number; day: string }) => {
+      if (!(await stockAPI.deleteJournal(id)).success) throw new Error('删除失败');
     },
-    onError: (e: Error) => flash(false, e.message),
+    onSuccess: (_, { day }) => {
+      flash('已删除');
+      queryClient.invalidateQueries({ queryKey: ['journals', type] });
+      queryClient.removeQueries({ queryKey: ['journal', type, day], exact: true });
+      clearDraft(day);
+      if (day === date) setEditing(false);
+    },
   });
 
-  const handleDelete = (id: number | undefined, d: string) => {
+  const handleDelete = (id: number | undefined, day: string) => {
     if (!id) return;
-    if (!window.confirm(`确定要删除 ${d} 的${title}吗？`)) return;
-    remove.mutate(id);
+    askRemoval({ title: `删除${title}？`, name: day, detail: title, action: () => remove.mutateAsync({ id, day }) });
   };
+
+  const editor = (
+    <form id="journal-form" onSubmit={e => {
+      e.preventDefault();
+      if (journal && !save.isPending) save.mutate();
+    }}>
+      <p className={mobile ? 'm-sub my-3' : 'mb-3 text-sm text-gray-500 dark:text-gray-400'}>{hint}</p>
+      <div className="flex items-center gap-2">
+        <label className="shrink-0 text-sm" htmlFor={`journal-date-${type}`}>日期</label>
+        <input
+          id={`journal-date-${type}`} type="date" value={date} max={todayStr()}
+          disabled={save.isPending}
+          onChange={e => e.target.value && openEditor(e.target.value)}
+          className={mobile ? 'flex-1' : inputClass}
+        />
+        <button type="button" disabled={save.isPending} onClick={() => openEditor(todayStr())}
+          className={mobile ? 'm-action shrink-0' : 'shrink-0 rounded-lg bg-gray-100 px-4 py-2 text-sm dark:bg-gray-700'}>
+          今天
+        </button>
+      </div>
+      {isLoading ? (
+        <p className="py-6 text-center text-sm text-gray-400">加载中…</p>
+      ) : isError && !journal ? (
+        <button type="button" className="min-h-11 w-full text-sm text-blue-500" onClick={() => refetch()}>读取失败，点击重试</button>
+      ) : (
+        <>
+          <textarea
+            value={content}
+            onChange={e => {
+              const value = e.target.value;
+              setDrafts(prev => ({ ...prev, [date]: value }));
+            }}
+            disabled={save.isPending}
+            maxLength={JOURNAL_MAX_LEN}
+            rows={mobile ? 8 : 10}
+            placeholder={placeholder}
+            aria-label="内容"
+            className={mobile ? 'mt-3 block resize-none' : `${inputClass} mt-3 block w-full resize-y text-base leading-relaxed`}
+          />
+          <div className="mt-2 flex items-center justify-between gap-2 text-sm text-gray-500 dark:text-gray-400">
+            <span className="truncate">
+              {content !== (journal?.content ?? '') ? '尚未保存' : journal?.updated_at ? `上次保存 ${journal.updated_at}` : '这一天还没有记录'}
+            </span>
+            <span className={JOURNAL_MAX_LEN - content.length <= 50 ? 'text-red-500' : ''}>{content.length}/{JOURNAL_MAX_LEN}</span>
+          </div>
+          {save.isError && <p role="alert" className="mt-2 text-sm text-red-500">{save.error.message || '保存失败，请重试'}</p>}
+          <div className={mobile ? 'm-actions tr-footer' : 'mt-3'}>
+            {mobile && <button type="button" className="m-action" disabled={save.isPending}
+              onClick={() => { clearDraft(date); setEditing(false); }}>取消</button>}
+            <button type="submit" disabled={save.isPending} className="m-primary">
+              {save.isPending ? '保存中…' : '保存'}
+            </button>
+          </div>
+        </>
+      )}
+    </form>
+  );
 
   return (
     <div className="space-y-4">
+      {confirmation}
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-base font-semibold text-gray-900 dark:text-white lg:text-xl">
           <span className="lg:hidden">最近记录</span>
@@ -181,80 +200,30 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
         </h1>
         <button
           aria-expanded={editing}
-          aria-controls="journal-form"
-          onClick={() => {
-            if (!editing) setDate(todayStr());
-            setEditing(!editing);
-          }}
-          className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"
+          aria-haspopup={mobile ? 'dialog' : undefined}
+          aria-controls={editing ? 'journal-form' : undefined}
+          disabled={save.isPending}
+          onClick={() => editing ? setEditing(false) : openEditor(todayStr())}
+          className={mobile ? 'm-action' : 'inline-flex min-h-11 items-center rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700'}
         >
-          {!editing && <span aria-hidden="true" className="text-lg">+</span>}
-          {editing ? '收起' : '新增'}
+          {editing && !mobile ? '收起' : <><span aria-hidden="true">＋&nbsp;</span>新增</>}
         </button>
       </div>
 
       {msg && (
-        // 固定浮层而非文档流内元素：出现/消失不推移表单布局，避免连点时点错位置
-        <div
-          role="status"
-          className={`fixed right-4 top-4 z-50 rounded-lg border px-4 py-2 text-sm shadow-lg ${msg.ok
-            ? 'border-green-200 bg-green-50 text-green-700 dark:border-green-700 dark:bg-green-900/90 dark:text-green-300'
-            : 'border-red-200 bg-red-50 text-red-700 dark:border-red-700 dark:bg-red-900/90 dark:text-red-300'
-            }`}
-        >
-          {msg.text}
+        <div role="status" className="fixed right-4 top-4 z-50 rounded-lg border border-green-200 bg-green-50 px-4 py-2 text-sm text-green-700 shadow-lg dark:border-green-700 dark:bg-green-900/90 dark:text-green-300">
+          {msg}
         </div>
       )}
 
-      <div id="journal-form" hidden={!editing} className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-        <p className="mb-3 text-sm text-gray-500 dark:text-gray-400">{hint}</p>
-        <div className="flex flex-row gap-2 items-center">
-          <label className="shrink-0 text-sm text-gray-600 dark:text-gray-300" htmlFor={`journal-date-${type}`}>
-            日期
-          </label>
-          <input
-            id={`journal-date-${type}`}
-            type="date"
-            value={date}
-            max={todayStr()}
-            onChange={(e) => e.target.value && setDate(e.target.value)}
-            className={`${inputClass} flex-1 sm:flex-none sm:w-auto`}
-            style={{ font: 'inherit' }}
-          />
-          <button
-            onClick={() => setDate(todayStr())}
-            className="min-h-11 shrink-0 rounded-lg bg-gray-100 px-4 text-sm text-gray-700 transition-colors hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 sm:min-h-0 sm:py-2"
-          >
-            今天
-          </button>
-        </div>
-
-        <div className="mt-3">
-          {isLoading || (!editing && !journal) ? (
-            <p className="py-6 text-center text-sm text-gray-400">加载中...</p>
-          ) : isError && !journal ? (
-            <button className="min-h-11 w-full text-sm text-blue-500" onClick={() => refetch()}>读取失败，点击重试</button>
-          ) : (
-            <JournalEditor
-              key={`${date}#${editorEpoch}`}
-              type={type}
-              date={date}
-              initialContent={journal?.content ?? ''}
-              initialSavedAt={journal?.exists ? journal.updated_at ?? null : null}
-              placeholder={placeholder}
-              onSaved={(saved) => {
-                flash(true, '已保存');
-                setEditing(false);
-                // 立即写回缓存，否则切换日期再切回来会读到保存前的旧数据。
-                // PUT 响应不含 exists 字段，补上以免状态行误报"尚未保存"
-                queryClient.setQueryData(['journal', type, date], { ...saved, exists: true });
-                queryClient.invalidateQueries({ queryKey: ['journals', type] });
-              }}
-              onError={(m) => flash(false, m)}
-            />
-          )}
-        </div>
-      </div>
+      {editing && (mobile ? (
+        <BottomSheet className="tr-sheet" title={`${journal?.exists ? '编辑' : '新增'}${title}`}
+          busy={save.isPending} onClose={() => setEditing(false)}>
+          {editor}
+        </BottomSheet>
+      ) : (
+        <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">{editor}</div>
+      ))}
 
       <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
         {historyLoading ? (
@@ -267,10 +236,10 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
               {historyItems.map((item) => (
                 <li key={item.id} className="flex items-start justify-between gap-2 py-3">
                   <button
+                    disabled={save.isPending}
                     onClick={() => {
-                      setDate(item.date);
-                      setEditing(true);
-                      window.scrollTo(0, 0);
+                      openEditor(item.date);
+                      if (!mobile) window.scrollTo(0, 0);
                     }}
                     className="min-w-0 flex-1 text-left"
                     title={expandedId === item.id ? undefined : item.content || undefined}
@@ -298,7 +267,7 @@ export default function JournalPage({ type, title, placeholder, hint }: JournalP
                     </button>
                     <button
                       onClick={() => handleDelete(item.id, item.date)}
-                      disabled={remove.isPending}
+                      disabled={remove.isPending || save.isPending}
                       aria-label={`删除 ${item.date} 的记录`}
                       className="min-h-11 shrink-0 rounded-lg px-3 text-sm text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-900/20 sm:min-h-0 sm:py-2"
                     >

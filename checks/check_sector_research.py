@@ -1,9 +1,14 @@
 """Run: python3 -m unittest discover -s checks -p check_sector_research.py"""
+import ssl
+import sys
 import unittest
 from unittest.mock import patch
 from flask import Flask
 import requests
-from sector_research import parse_snapshots, build_research, register_sector_routes
+from sector_research import (
+    _UPSTREAM, _SectorTLSAdapter, _sector_session, parse_snapshots,
+    build_research, register_sector_routes,
+)
 
 
 def payload(source='kaipan', empty=None):
@@ -29,6 +34,36 @@ def data(source='kaipan', empty=None):
 
 
 class SectorResearchChecks(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows native certificate chain')
+    def test_windows_tls_is_scoped_and_verified(self):
+        with _sector_session() as session:
+            adapter = session.get_adapter(_UPSTREAM)
+            self.assertIsInstance(adapter, _SectorTLSAdapter)
+            self.assertNotIsInstance(session.get_adapter('https://example.org/'), _SectorTLSAdapter)
+            req = requests.Request('POST', _UPSTREAM).prepare()
+            _, options = adapter.build_connection_pool_key_attributes(req, True)
+            context = options['ssl_context']
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            if sys.version_info >= (3, 10):
+                import truststore
+                self.assertIsInstance(context, truststore.SSLContext)
+            _, custom = adapter.build_connection_pool_key_attributes(req, 'custom-ca.pem')
+            self.assertEqual(custom['ca_certs'], 'custom-ca.pem')
+            self.assertNotIn('ssl_context', custom)
+
+    def test_bad_certificate_fails_without_insecure_retry(self):
+        app = Flask(__name__)
+        register_sector_routes(app)
+        with patch('sector_research._cache', {}), patch.object(
+            requests.Session, 'send', side_effect=requests.exceptions.SSLError('bad certificate')
+        ) as send:
+            response = app.test_client().get('/api/market/sectors/research?source=ths')
+            self.assertEqual(response.status_code, 502)
+            self.assertNotIn('rows', response.json)
+            send.assert_called_once()
+            self.assertTrue(send.call_args.kwargs['verify'])
+
     def test_two_sources_have_separate_units(self):
         self.assertEqual(data()['snapshots'][0]['rows'][0]['value'], 1900)
         self.assertEqual(data('ths')['snapshots'][0]['rows'][0]['value'], 1.25)

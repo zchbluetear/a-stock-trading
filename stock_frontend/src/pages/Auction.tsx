@@ -6,8 +6,9 @@ import { useWatchlistStore } from '../store/watchlistStore';
 import { continuousBadgeClass } from '../utils/continuousBadge';
 import MobileResults from '../components/MobileResults';
 import WatchlistStar from '../components/WatchlistStar';
-import BottomSheet from '../components/BottomSheet';
+import { useWatchlistRemoval } from '../components/useRemoval';
 import { useMobile } from '../utils/useMobile';
+import AnalysisDialog from '../components/AnalysisDialog';
 
 interface LimitUpStock {
   code: string;
@@ -42,7 +43,7 @@ export default function Auction() {
   const [multiMode, setMultiMode] = useState<'fast' | 'balanced' | 'deep'>('fast');
   const [multiError, setMultiError] = useState<string | null>(null);
   const [pending, setPending] = useState<Record<string, boolean>>({});
-  const [removal, setRemoval] = useState<LimitUpStock | null>(null);
+  const { removeStock, confirmation } = useWatchlistRemoval();
   const navigate = useNavigate();
   const { items, fetchWatchlist } = useWatchlistStore();
   const savedCodes = new Set(items.map(item => item.code));
@@ -73,20 +74,16 @@ export default function Auction() {
     );
   };
 
-  const updateWatchlist = async (code: string, name: string, remove = false) => {
-    if (pending[code] || savedCodes.has(code) !== remove) return;
+  const addToWatchlist = async (code: string, name: string) => {
+    if (pending[code] || savedCodes.has(code)) return;
     setPending(prev => ({ ...prev, [code]: true }));
     try {
-      if (remove) {
-        if (!await stockAPI.removeWatchlist(code)) throw new Error('移出自选失败');
-      } else {
-        await stockAPI.addWatchlist(code, name);
-      }
+      await stockAPI.addWatchlist(code, name);
       await fetchWatchlist();
       if (useWatchlistStore.getState().error) alert('自选已更新，列表刷新失败，请稍后重试');
     } catch (e) {
       console.error('更新自选失败', e);
-      alert(remove ? '移出自选失败，请重试' : '加入自选失败，请重试');
+      alert('加入自选失败，请重试');
     } finally {
       setPending(prev => ({ ...prev, [code]: false }));
     }
@@ -95,7 +92,7 @@ export default function Auction() {
   const renderStar = (stock: LimitUpStock) => {
     const saved = savedCodes.has(stock.code);
     return <WatchlistStar name={stock.name} saved={saved} busy={!!pending[stock.code]}
-      onClick={() => saved ? setRemoval(stock) : updateWatchlist(stock.code, stock.name)} />;
+      onClick={() => saved ? removeStock(stock.code, stock.name) : addToWatchlist(stock.code, stock.name)} />;
   };
 
   const handleOpenMulti = () => {
@@ -166,7 +163,7 @@ export default function Auction() {
         <MobileResults rows={stocks} metricName="封板" metric={s => formatFirstTime(s.first_time).slice(0, 5)}
           limitUp={s => ({ days: s.continuous_days, industry: s.industry, star: renderStar(s) })}
           quote={s => s.latest_price} selected={selectedCodes} toggle={toggleSelectCode}
-          adding={pending} onAdd={updateWatchlist}
+          adding={pending} onAdd={addToWatchlist}
           facts={s => [['首次封板', formatFirstTime(s.first_time)], ['所属行业', s.industry], ['连板天数', s.continuous_days]]} />
       ) : stocks && stocks.length > 0 ? (
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden">
@@ -235,125 +232,101 @@ export default function Auction() {
         </div>
       )}
 
-      {removal && <BottomSheet title="移出自选？" onClose={() => setRemoval(null)}>
-        <p className="mb-5 mt-1">{removal.name} <span className="m-sub">{removal.code}</span></p>
-        <div className="m-actions">
-          <button type="button" className="m-action" onClick={() => setRemoval(null)}>取消</button>
-          <button type="button" className="m-primary confirm-remove" onClick={() => {
-            setRemoval(null);
-            void updateWatchlist(removal.code, removal.name, true);
-          }}>确认移除</button>
-        </div>
-      </BottomSheet>}
+      {confirmation}
 
       {/* 多选一 模态 */}
       {showMultiModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between p-4 sm:p-6 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-xl font-bold text-gray-900 dark:text-white">多选一 AI分析</h2>
+        <AnalysisDialog title="多选一 AI分析" onClose={() => {
+          setShowMultiModal(false);
+          setMultiError(null);
+        }}>
+          <div className="text-sm text-gray-600 dark:text-gray-400">
+            本模式要求从所选股票中<strong>必须选择一只</strong>进行买入决策。
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              选择模式
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
-                onClick={() => {
-                  setShowMultiModal(false);
-                  setMultiError(null);
-                }}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                onClick={() => setMultiMode('fast')}
+                className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'fast'
+                  ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
+                  }`}
               >
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                快速模式
+                <div className="text-xs opacity-70">思考1 / 辩论1</div>
               </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-              <div className="text-sm text-gray-600 dark:text-gray-400">
-                本模式要求从所选股票中<strong>必须选择一只</strong>进行买入决策。
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  选择模式
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    onClick={() => setMultiMode('fast')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'fast'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    快速模式
-                    <div className="text-xs opacity-70">思考1 / 辩论1</div>
-                  </button>
-                  <button
-                    onClick={() => setMultiMode('balanced')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'balanced'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    均衡模式
-                    <div className="text-xs opacity-70">思考2 / 辩论1</div>
-                  </button>
-                  <button
-                    onClick={() => setMultiMode('deep')}
-                    className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'deep'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
-                      }`}
-                  >
-                    深入模式
-                    <div className="text-xs opacity-70">思考3 / 辩论2</div>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  选择参与辩论的Agent（至少2个）
-                </label>
-                {agentsLoading ? (
-                  <div className="text-gray-500">加载中...</div>
-                ) : agents && agents.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {agents.map((agent) => (
-                      <label
-                        key={agent.id}
-                        className="flex items-center gap-2 p-2 border border-gray-200 dark:border-gray-700 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedAgentIds.includes(agent.id)}
-                          onChange={() =>
-                            setSelectedAgentIds((prev) =>
-                              prev.includes(agent.id) ? prev.filter((id) => id !== agent.id) : [...prev, agent.id]
-                            )
-                          }
-                          className="rounded"
-                        />
-                        <span className="text-sm text-gray-900 dark:text-white">
-                          {agent.name} ({agent.type})
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-gray-500">暂无启用的Agent，请先在配置页面添加</div>
-                )}
-              </div>
-              {multiError && (
-                <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-3 text-red-700 dark:text-red-400 text-sm">
-                  {multiError}
-                </div>
-              )}
-
               <button
-                onClick={handleStartMulti}
-                className="w-full px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-all font-semibold"
+                onClick={() => setMultiMode('balanced')}
+                className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'balanced'
+                  ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
+                  }`}
               >
-                启动多选一分析
+                均衡模式
+                <div className="text-xs opacity-70">思考2 / 辩论1</div>
+              </button>
+              <button
+                onClick={() => setMultiMode('deep')}
+                className={`px-3 py-2 rounded-lg text-sm border ${multiMode === 'deep'
+                  ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'
+                  }`}
+              >
+                深入模式
+                <div className="text-xs opacity-70">思考3 / 辩论2</div>
               </button>
             </div>
           </div>
-        </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              选择参与辩论的Agent（至少2个）
+            </label>
+            {agentsLoading ? (
+              <div className="text-gray-500">加载中...</div>
+            ) : agents && agents.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {agents.map((agent) => (
+                  <label
+                    key={agent.id}
+                    className="flex items-center gap-2 p-2 border border-gray-200 dark:border-gray-700 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedAgentIds.includes(agent.id)}
+                      onChange={() =>
+                        setSelectedAgentIds((prev) =>
+                          prev.includes(agent.id) ? prev.filter((id) => id !== agent.id) : [...prev, agent.id]
+                        )
+                      }
+                      className="rounded"
+                    />
+                    <span className="text-sm text-gray-900 dark:text-white">
+                      {agent.name} ({agent.type})
+                    </span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <div className="text-gray-500">暂无启用的Agent，请先在配置页面添加</div>
+            )}
+          </div>
+          {multiError && (
+            <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-3 text-red-700 dark:text-red-400 text-sm">
+              {multiError}
+            </div>
+          )}
+
+          <button
+            onClick={handleStartMulti}
+            className="w-full px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-all font-semibold"
+          >
+            启动多选一分析
+          </button>
+        </AnalysisDialog>
       )}
     </div>
   );

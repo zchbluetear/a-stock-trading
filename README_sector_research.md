@@ -12,7 +12,9 @@
 
 ## 接入
 
-`api_routes.register_routes` 已注册新增接口，无需数据库迁移或新的 Python / npm 依赖。
+`api_routes.register_routes` 已注册板块接口，无需数据库迁移。升级时在后端虚拟环境执行 `python -m pip install -r requirements.txt`，再重启后端。
+
+Windows 建议使用 Python 3.10 或更高版本。板块上游有时仅发送站点证书，缺少中间证书。此时通过 `truststore` 使用 Windows 的证书链验证能力，保留域名校验。该设置仅作用于板块上游，显式设置的 `REQUESTS_CA_BUNDLE` 仍然优先。其他平台沿用 Requests 默认配置。
 
 `GET /api/market/sectors/research?source=kaipan&window=10&date=2026-10-09`
 

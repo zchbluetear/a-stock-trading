@@ -5,10 +5,10 @@ import { isReviewPage, reviewHome } from '../reviewTabs';
 
 const tabs = [
   ['/', '行情', 'M3 4v16h18M6 15l5-6 4 3 6-8'],
+  ['/sectors', '板块', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
   ['/watchlist', '自选', 'm12 2 3.1 6.3 7 1-5.1 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5.1-5 7-1Z'],
   [strategyHome, '策略', 'M5 3v4m0 9v5M12 3v9m0 6v3M19 3v2m0 10v6M3 7h4v9H3zM10 12h4v6h-4zM17 5h4v10h-4z'],
   [reviewHome, '复盘', 'M6 3h14v18H6zM3 7h5M3 12h5M3 17h5M11 8h5m-5 5h4'],
-  ['/sectors', '板块', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
 ];
 
 const titles: Record<string,string> = {

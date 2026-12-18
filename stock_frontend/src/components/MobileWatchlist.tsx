@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { stockAPI, type WatchlistItem } from '../services/api';
 import { useWatchlistStore } from '../store/watchlistStore';
+import { useWatchlistRemoval } from './useRemoval';
 import AIAnalyzeButton from './AIAnalyzeButton';
 import { SheetStockMetrics } from './StockMetrics';
 import { Arrow } from './MobileNavigation';
@@ -11,19 +12,11 @@ function WatchRow({ item, selecting, checked, toggle }: {
   item: WatchlistItem; selecting: boolean; checked: boolean; toggle: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const { removeStock, confirmation } = useWatchlistRemoval();
   const { ref, visible } = useVisibleRow();
   const { data, isLoading, isError, refetch } = useQuote(item.code, visible || open);
   const name = item.name || data?.name || item.code;
   const color = tone(data?.change_percent);
-
-  async function remove() {
-    if (!window.confirm('将「' + name + '」移出自选？')) return;
-    setRemoving(true);
-    await useWatchlistStore.getState().removeStock(item.code);
-    setRemoving(false);
-    setOpen(false);
-  }
 
   return <>
     <button type="button" className="m-stock" ref={ref} aria-pressed={selecting ? checked : undefined}
@@ -38,10 +31,11 @@ function WatchRow({ item, selecting, checked, toggle }: {
       {isError && <button className="m-link" onClick={() => refetch()}>重新获取行情</button>}
       <SheetStockMetrics code={item.code} />
       <div className="m-actions stock-sheet-actions">
-        <button className="m-action" onClick={remove} disabled={removing}>{removing ? '移除中…' : '移出自选'}</button>
+        <button className="m-action" aria-haspopup="dialog" onClick={() => removeStock(item.code, name)}>移出自选</button>
         <AIAnalyzeButton code={item.code} className="justify-center !min-h-11 !text-sm !shadow-none" />
       </div>
     </QuoteSheet>}
+    {confirmation}
   </>;
 }
 

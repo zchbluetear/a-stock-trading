@@ -132,6 +132,24 @@ export interface TradeAction {
   created_at: string;
 }
 
+interface TradingLogFilters {
+  status?: string;
+  code?: string;
+  date_from?: string;
+  date_to?: string;
+  tag_id?: number;
+}
+
+function tradingLogQuery(params?: TradingLogFilters) {
+  const query = new URLSearchParams();
+  if (params?.status) query.set('status', params.status);
+  if (params?.code) query.set('code', params.code);
+  if (params?.date_from) query.set('date_from', params.date_from);
+  if (params?.date_to) query.set('date_to', params.date_to);
+  if (params?.tag_id) query.set('tag_id', String(params.tag_id));
+  return query;
+}
+
 export interface TradingLogStatistics {
   total_trades: number;
   open_trades: number;
@@ -601,21 +619,11 @@ class StockAPI {
 
   // ==================== 交易日志 API ====================
 
-  async getTradingLogs(params?: {
-    status?: string;
-    code?: string;
-    date_from?: string;
-    date_to?: string;
-    tag_id?: number;
+  async getTradingLogs(params?: TradingLogFilters & {
     page?: number;
     per_page?: number;
   }): Promise<{ items: TradingLog[]; total: number; page: number; per_page: number }> {
-    const query = new URLSearchParams();
-    if (params?.status) query.set('status', params.status);
-    if (params?.code) query.set('code', params.code);
-    if (params?.date_from) query.set('date_from', params.date_from);
-    if (params?.date_to) query.set('date_to', params.date_to);
-    if (params?.tag_id) query.set('tag_id', String(params.tag_id));
+    const query = tradingLogQuery(params);
     if (params?.page) query.set('page', String(params.page));
     if (params?.per_page) query.set('per_page', String(params.per_page));
     return this.request(`/api/trading-logs?${query.toString()}`);
@@ -650,15 +658,8 @@ class StockAPI {
 
   // ==================== 交易统计 API ====================
 
-  async getTradingStatistics(params?: {
-    date_from?: string;
-    date_to?: string;
-    tag_id?: number;
-  }): Promise<TradingLogStatistics> {
-    const query = new URLSearchParams();
-    if (params?.date_from) query.set('date_from', params.date_from);
-    if (params?.date_to) query.set('date_to', params.date_to);
-    if (params?.tag_id) query.set('tag_id', String(params.tag_id));
+  async getTradingStatistics(params?: TradingLogFilters): Promise<TradingLogStatistics> {
+    const query = tradingLogQuery(params);
     return this.request(`/api/trading-logs/statistics?${query.toString()}`);
   }
 
